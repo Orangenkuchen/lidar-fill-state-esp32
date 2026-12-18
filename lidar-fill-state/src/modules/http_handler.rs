@@ -22,14 +22,12 @@ use embassy_sync::{
 };
 use embassy_time::{Duration, with_timeout};
 use gzip_bytes::gzip_bytes;
+use mesh_cut::{CutError, Mesh, Triangle, Vec3};
 use nojson::{RawJson, RawJsonValue};
 
 use crate::modules::{
     file_manager::FileManager, glb_reader::{GlbParseError, GlbReader, get_scalar_u16_from_reader, get_vec3_f32_from_reader, parse_file_data}, html_form::Form, led_state_manager::LedStateManager, little_fs_storage::LittleFsStorage, mesh::{LidarMesh, create_lidar_mesh}, vl53l8cx_lidar_service::LidarReadingWatch
 };
-use boolmesh::prelude::*;
-use boolmesh::{Real, Vec3};
-use alloc::{vec::Vec};
 
 pub enum WriteFileFromRequestError<E> {
     Fs(Error),
@@ -882,7 +880,6 @@ impl<const ACTIVITY_COUNT: usize> HttpHandler<ACTIVITY_COUNT> {
             vertical_fov_radians, // Vertical FOV
             horizontal_fov_radians, // Horizontal FOV
             10.0, // Border width
-            5.0,  // Extrusion depth
         );
 
         let vertecies = get_vec3_f32_from_reader(
@@ -924,10 +921,10 @@ impl<const ACTIVITY_COUNT: usize> HttpHandler<ACTIVITY_COUNT> {
             .map(|&i| i as usize)
             .collect();
 
-        let container = Manifold::new(
-            &container_positions,
-            &container_indices,
-        ).unwrap();
+        // let container = Manifold::new(
+        //     &container_positions,
+        //     &container_indices,
+        // ).unwrap();
 
         let lidar_positions: alloc::vec::Vec<f64> = lidar_mesh.positions
             [..lidar_mesh.vertex_count]
@@ -945,36 +942,29 @@ impl<const ACTIVITY_COUNT: usize> HttpHandler<ACTIVITY_COUNT> {
             .map(|&i| i as usize)
             .collect();
 
-        let lidar = Manifold::new(
-            &lidar_positions,
-            &lidar_indices,
-        ).unwrap();
+        // let lidar = Manifold::new(
+        //     &lidar_positions,
+        //     &lidar_indices,
+        // ).unwrap();
 
         let lidar_mesh = create_lidar_mesh(
             &distances,
             vertical_fov_radians,
             horizontal_fov_radians,
-            10.0,
-            5.0,
+            10.0
         );
 
-        let lidar_manifold = create_lidar_manifold(&lidar_mesh)
-            .unwrap();
+        // let lidar_manifold = create_lidar_manifold(&lidar_mesh)
+        //     .unwrap();
 
-        let container_manifold = create_container_manifold(
-            &vertecies,
-            &indicies,
-        )
-        .unwrap();
+        // let container_manifold = create_container_manifold(
+        //     &vertecies,
+        //     &indicies,
+        // )
+        // .unwrap();
 
-        let intersection = boolmesh::compute_boolean(
-            &container_manifold,
-            &lidar_manifold,
-            OpType::Intersect,
-        )
-        .unwrap();
-
-        let volume_m3 = calculate_mesh_volume(&intersection);
+        //let volume_m3 = calculate_mesh_volume(&intersection);
+        let volume_m3 = 1.0;
 
         let volume_liters = volume_m3 * 1000.0;
 
@@ -2311,95 +2301,30 @@ where
     WriteFileError { error: littlefs_rust::Error }
 }
 
-fn calculate_volume(mesh: &Manifold) -> f32 {
-    if mesh.ps.is_empty() || mesh.hs.is_empty() {
-        return 0.0;
+fn from_lidar_mesh(
+    source: &LidarMesh,
+) -> Result<Mesh, CutError> {
+    let mut mesh = Mesh::new();
+
+    for i in 0..source.vertex_count {
+        let p = source.positions[i];
+
+        mesh.add_vertex(Vec3::new(
+            p[0],
+            p[1],
+            p[2],
+        ))?;
     }
 
-    // Use the first vertex as reference to improve numerical stability.
-    let origin = mesh.ps[0];
-
-    let mut volume = 0.0f32;
-
-    for face in mesh.hs.chunks_exact(3) {
-        let a = mesh.ps[face[0].tail] - origin;
-        let b = mesh.ps[face[1].tail] - origin;
-        let c = mesh.ps[face[2].tail] - origin;
-
-        volume += a.dot(b.cross(c)) / 6.0;
+    for i in (0..source.index_count).step_by(3) {
+        mesh.add_triangle(Triangle {
+            indices: [
+                source.indices[i],
+                source.indices[i + 1],
+                source.indices[i + 2],
+            ],
+        })?;
     }
 
-    volume.abs()
-}
-
-fn create_lidar_manifold(
-    mesh: &LidarMesh,
-) -> Result<Manifold, alloc::string::String> {
-    let mut positions = Vec::with_capacity(mesh.vertex_count * 3);
-
-    for p in &mesh.positions[..mesh.vertex_count] {
-        positions.push(p[0] as f64);
-        positions.push(p[1] as f64);
-        positions.push(p[2] as f64);
-    }
-
-    let indices: Vec<usize> = mesh.indices[..mesh.index_count]
-        .iter()
-        .map(|&i| i as usize)
-        .collect();
-
-    Manifold::new(&positions, &indices)
-}
-
-fn create_container_manifold(
-    vertices: &[[f32; 3]],
-    indices: &[u16],
-) -> Result<Manifold, alloc::string::String> {
-    let positions: Vec<f64> = vertices
-        .iter()
-        .flat_map(|v| [
-            v[0] as f64,
-            v[1] as f64,
-            v[2] as f64,
-        ])
-        .collect();
-
-    let indices: Vec<usize> = indices
-        .iter()
-        .map(|&i| i as usize)
-        .collect();
-
-    Manifold::new(&positions, &indices)
-}
-
-fn calculate_mesh_volume(mesh: &Manifold) -> f32 {
-    if mesh.ps.is_empty() || mesh.hs.is_empty() {
-        return 0.0;
-    }
-
-    let origin = mesh.ps[0];
-    let mut volume = 0.0f32;
-
-    for face in mesh.hs.chunks_exact(3) {
-        let a = mesh.ps[face[0].tail] - origin;
-        let b = mesh.ps[face[1].tail] - origin;
-        let c = mesh.ps[face[2].tail] - origin;
-
-        volume += a.dot(b.cross(c)) / 6.0;
-    }
-
-    volume.abs()
-}
-
-fn calculate_intersection_volume(
-    container: &Manifold,
-    lidar: &Manifold,
-) -> Result<f32, alloc::string::String> {
-    let intersection = boolmesh::compute_boolean(
-        container,
-        lidar,
-        OpType::Intersect,
-    )?;
-
-    Ok(calculate_mesh_volume(&intersection))
+    Ok(mesh)
 }

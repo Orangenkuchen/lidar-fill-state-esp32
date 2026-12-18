@@ -78,11 +78,7 @@ sntpc-time-embassy = "0.6"
 fasttime = { version = "0.3", default-features = false }
 libm = "0.2"
 
-boolmesh = {
-    path = "vendor/boolmesh",
-    default-features = false,
-    features = ["f32"]
-}
+mesh_cut = { path = "mesh-cut" }
 
 [profile.dev]
 opt-level = "s"

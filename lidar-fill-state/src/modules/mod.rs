@@ -7,3 +7,4 @@ pub mod html_form;
 pub mod clock;
 pub mod led_state_manager;
 pub mod mesh;
+pub mod mesh_adapter;

@@ -82,7 +82,6 @@ pub fn create_lidar_mesh(
     vertical_fov_radians: f32,
     horizontal_fov_radians: f32,
     border_width: f32,
-    extrusion_depth: f32,
 ) -> LidarMesh {
     let mut mesh = LidarMesh::new();
 
@@ -240,96 +239,6 @@ pub fn create_lidar_mesh(
 
             mesh.push_triangle(inner_a, inner_b, outer_a);
             mesh.push_triangle(inner_b, outer_b, outer_a);
-        }
-    }
-
-    // --------------------------------------------------
-    // 7. Extrude entire mesh downwards
-    // --------------------------------------------------
-
-    if extrusion_depth > 0.0 {
-        let original_vertex_count = mesh.vertex_count;
-        let original_index_count = mesh.index_count;
-
-        // Duplicate vertices
-        for i in 0..original_vertex_count {
-            let position = mesh.positions[i];
-            let uv = mesh.uvs[i];
-
-            mesh.push_vertex(
-                [
-                    position[0],
-                    position[1],
-                    position[2] - extrusion_depth,
-                ],
-                uv,
-            );
-        }
-
-        // Duplicate triangles with reversed winding
-        for i in (0..original_index_count).step_by(3) {
-            let a = mesh.indices[i] as usize;
-            let b = mesh.indices[i + 1] as usize;
-            let c = mesh.indices[i + 2] as usize;
-
-            mesh.push_triangle(
-                a + original_vertex_count,
-                c + original_vertex_count,
-                b + original_vertex_count,
-            );
-        }
-
-        // --------------------------------------------------
-        // 8. Generate side walls
-        // --------------------------------------------------
-
-        let mut perimeter = [0usize; PERIMETER_VERTICES];
-        let mut perimeter_count = 0;
-
-        // First row
-        for col in 0..COLS {
-            perimeter[perimeter_count] = col;
-            perimeter_count += 1;
-        }
-
-        // Right edge
-        for row in 1..ROWS {
-            perimeter[perimeter_count] =
-                row * COLS + COLS - 1;
-            perimeter_count += 1;
-        }
-
-        // Last row
-        for col in (0..COLS - 1).rev() {
-            perimeter[perimeter_count] =
-                (ROWS - 1) * COLS + col;
-            perimeter_count += 1;
-        }
-
-        // Left edge
-        for row in (1..ROWS - 1).rev() {
-            perimeter[perimeter_count] = row * COLS;
-            perimeter_count += 1;
-        }
-
-        // Actual outer boundary
-        let border_start = GRID_VERTICES;
-
-        for i in 0..perimeter_count {
-            perimeter[i] = border_start + i;
-        }
-
-        for i in 0..perimeter_count {
-            let next = (i + 1) % perimeter_count;
-
-            let a = perimeter[i];
-            let b = perimeter[next];
-
-            let bottom_a = a + original_vertex_count;
-            let bottom_b = b + original_vertex_count;
-
-            mesh.push_triangle(a, b, bottom_a);
-            mesh.push_triangle(b, bottom_b, bottom_a);
         }
     }
 
