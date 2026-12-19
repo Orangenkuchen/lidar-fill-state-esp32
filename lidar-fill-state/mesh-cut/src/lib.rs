@@ -76,3 +76,4 @@ pub use validation::{
 pub use merge::{
     merge_meshes,
 };
+pub use cut::{cut_negative_side,cut_with_workspace,CutMesh,Workspace};

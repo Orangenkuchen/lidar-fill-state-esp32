@@ -304,11 +304,11 @@ pub fn intersect_triangles(
     let mut a_negative = true;
 
     for d in distances_a {
-        if d < -EPS {
+        if d <= EPS {
             a_positive = false;
         }
 
-        if d > EPS {
+        if d >= -EPS {
             a_negative = false;
         }
     }
@@ -321,11 +321,11 @@ pub fn intersect_triangles(
     let mut b_negative = true;
 
     for d in distances_b {
-        if d < -EPS {
+        if d <= EPS {
             b_positive = false;
         }
 
-        if d > EPS {
+        if d >= -EPS {
             b_negative = false;
         }
     }

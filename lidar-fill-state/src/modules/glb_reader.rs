@@ -45,7 +45,7 @@ pub enum GlbParseError {
     /// Reading data from the file failed
     FileReadFailed,
     /// The JSON chunk is not valid UTF-8 or JSON
-    InvalidJson,
+    InvalidJson { debug: u32 },
     /// The mesh that represents the main container was not found
     ContainerMeshNotFound,
     /// The camera that represents the lidar was not found
@@ -59,7 +59,7 @@ impl Display for GlbParseError {
             GlbParseError::FileIsNotGlb => write!(f, "FileIsNotGlb"),
             GlbParseError::FileReadFailed => write!(f, "FileReadFailed"),
             GlbParseError::FileTooShort => write!(f, "FileTooShort"),
-            GlbParseError::InvalidJson => write!(f, "InvalidJson"),
+            GlbParseError::InvalidJson { debug} => write!(f, "InvalidJson ({})", debug),
             GlbParseError::JsonDataNotFound => write!(f, "JsonDataNotFound"),
             GlbParseError::LidarCameraNotFound => write!(f, "LidarCameraNotFound"),
             GlbParseError::UnknownVersion { found_version } => write!(f, "UnknownVersion (v{})", found_version),
@@ -120,11 +120,11 @@ pub fn parse_file_data<R: GlbReader>(
     }
 
     let json_text = core::str::from_utf8(&json_bytes)
-        .map_err(|_| GlbParseError::InvalidJson)?;
+        .map_err(|_| GlbParseError::InvalidJson { debug: 10})?;
     let raw_json = RawJson::parse(json_text)
-        .map_err(|_| GlbParseError::InvalidJson)?;
+        .map_err(|_| GlbParseError::InvalidJson { debug: 11})?;
     let json = GlbJsonChunk::try_from(raw_json.value())
-        .map_err(|_| GlbParseError::InvalidJson)?;
+        .map_err(|_| GlbParseError::InvalidJson { debug: 12})?;
 
     let mut container_mesh: Option<GlbMesh> = None;
     let mut lidar_camera: Option<GlbCamera> = None;
@@ -181,8 +181,8 @@ pub fn parse_file_data<R: GlbReader>(
     let container_json_mesh = container_json_mesh
         .ok_or(GlbParseError::ContainerMeshNotFound)?;
 
-    if container_json_mesh.primitives.len() < 1 || json.accessors.len() != json.buffer_views.len() {
-        return Err(GlbParseError::InvalidJson); // TODO: Besserer Feler
+    if container_json_mesh.primitives.len() < 1 {    
+        return Err(GlbParseError::InvalidJson { debug: 1 }); // TODO: Besserer Feler
     }
 
     // Read BIN chunk header
@@ -212,7 +212,7 @@ pub fn parse_file_data<R: GlbReader>(
         None => {},
         Some(ref attributes ) => {
             let buffer_view_position: &GlbBufferViewPosition = match buffer_views_absolute.get(attributes.position as usize) {
-                None => return Err(GlbParseError::InvalidJson),
+                None => return Err(GlbParseError::InvalidJson { debug: 2 }),
                 Some(element) => element
             };
 
@@ -225,7 +225,7 @@ pub fn parse_file_data<R: GlbReader>(
                 None => {},
                 Some(normal) => {
                     let buffer_view_position: &GlbBufferViewPosition = match buffer_views_absolute.get(normal as usize) {
-                        None => return Err(GlbParseError::InvalidJson),
+                        None => return Err(GlbParseError::InvalidJson { debug: 3 }),
                         Some(element) => element
                     };
 
@@ -246,7 +246,7 @@ pub fn parse_file_data<R: GlbReader>(
         None => {},
         Some(indicies) => {
             let buffer_view_position: &GlbBufferViewPosition = match buffer_views_absolute.get(indicies as usize) {
-                None => return Err(GlbParseError::InvalidJson),
+                None => return Err(GlbParseError::InvalidJson { debug: 4 }),
                 Some(element) => element
             };
 

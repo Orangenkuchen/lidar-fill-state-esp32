@@ -74,6 +74,13 @@ exec flatpak-spawn --host /usr/bin/podman "$@"
 EOF
 
 chmod +x ~/.local/bin/docker
+
+cat > ~/.local/bin/docker-compose <<'EOF'
+#!/bin/sh
+exec flatpak-spawn --host /usr/bin/podman compose "$@"
+EOF
+
+chmod +x ~/.local/bin/docker-compose
 ```
 
 Instead of a symbol link it creates a script that routes the parameters of `docker` to podman outside the sandbox. Since this needs an extra permission an other command is necessary:

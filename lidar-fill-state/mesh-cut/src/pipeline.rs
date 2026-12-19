@@ -181,7 +181,9 @@ pub fn validate_cut_output(
     output.validate_watertight()
 }
 
+#[cfg(test)]
 mod tests {
+    use crate::Vec3;
     use super::*;
 
     #[test]

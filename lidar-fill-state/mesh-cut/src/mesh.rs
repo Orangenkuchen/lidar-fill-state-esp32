@@ -26,9 +26,11 @@ pub enum CutError {
     KeepPointAmbiguous,
 }
 
-pub struct Mesh {
-    pub vertices: [Vec3; MAX_VERTICES],
-    pub triangles: [Triangle; MAX_TRIANGLES],
+pub type Mesh = MeshStorage<MAX_VERTICES, MAX_TRIANGLES>;
+
+pub struct MeshStorage<const V: usize, const T: usize> {
+    pub vertices: [Vec3; V],
+    pub triangles: [Triangle; T],
 
     pub vertex_count: usize,
     pub triangle_count: usize,
@@ -36,13 +38,13 @@ pub struct Mesh {
     weld_tolerance: f32,
 }
 
-impl Mesh {
+impl<const V: usize, const T: usize> MeshStorage<V,T> {
     pub const fn new() -> Self {
         Self {
-            vertices: [Vec3::ZERO; MAX_VERTICES],
+            vertices: [Vec3::ZERO; V],
             triangles: [Triangle {
                 indices: [0; 3],
-            }; MAX_TRIANGLES],
+            }; T],
 
             vertex_count: 0,
             triangle_count: 0,
@@ -91,7 +93,7 @@ impl Mesh {
             return Err(CutError::InvalidMesh);
         }
 
-        if self.vertex_count >= MAX_VERTICES {
+        if self.vertex_count >= V || self.vertex_count > u16::MAX as usize {
             return Err(CutError::CapacityExceeded);
         }
 
@@ -139,7 +141,7 @@ impl Mesh {
     ) -> Result<(), CutError> {
         self.validate_triangle_indices(&triangle)?;
 
-        if self.triangle_count >= MAX_TRIANGLES {
+        if self.triangle_count >= T {
             return Err(CutError::CapacityExceeded);
         }
 
@@ -217,8 +219,8 @@ impl Mesh {
     }
 
     pub fn validate(&self) -> Result<(), CutError> {
-        if self.vertex_count > MAX_VERTICES
-            || self.triangle_count > MAX_TRIANGLES
+        if self.vertex_count > V
+            || self.triangle_count > T
         {
             return Err(CutError::InvalidMesh);
         }

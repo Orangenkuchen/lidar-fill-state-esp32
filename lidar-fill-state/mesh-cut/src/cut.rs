@@ -1,409 +1,233 @@
+//! Closed, oriented surface cut. See README for the input contract.
+use crate::{
+    classify_point,
+    mesh::MeshStorage,
+    surface_clip::{inside, vertices, Face},
+    CutError, Mesh, SurfaceSide, Triangle, Vec3,
+};
+use CutError::*;
 
-use core::prelude::rust_2021::*;
+const LIMIT: usize = 1536;
+const KEEP: usize = LIMIT;
+const DROP: usize = LIMIT + 1;
+/// Stages both sides of the subdivided solid and the interior cutter patches.
+pub type CutMesh = MeshStorage<640, LIMIT>;
 
-use crate::math::Vec3;
-use crate::mesh::{Mesh, Triangle, CutError};
-
-const CUT_EPSILON: f32 = 1.0e-5;
-const CUT_EPSILON_SQUARED: f32 = CUT_EPSILON * CUT_EPSILON;
-
-const MAX_CLIP_VERTICES: usize = 6;
-
-/// A point together with its signed distance from the cutting surface.
-#[derive(Clone, Copy, Default)]
-struct ClipVertex {
-    position: Vec3,
-    distance: f32,
+/// Reusable scratch space. Put this and the three meshes in static storage.
+pub struct Workspace {
+    face: Face,
+    parent: [u16; LIMIT + 2],
+}
+impl Workspace {
+    pub const fn new() -> Self {
+        Self {
+            face: Face::new(),
+            parent: [0; LIMIT + 2],
+        }
+    }
+    fn root(&mut self, mut x: usize) -> usize {
+        while self.parent[x] as usize != x {
+            self.parent[x] = self.parent[self.parent[x] as usize];
+            x = self.parent[x] as usize;
+        }
+        x
+    }
+    fn join(&mut self, x: usize, y: usize) -> Result<(), CutError> {
+        let a = self.root(x);
+        let b = self.root(y);
+        if a != b {
+            if a.min(b) >= LIMIT {
+                return Err(InconsistentWinding);
+            }
+            self.parent[a.min(b)] = a.max(b) as u16;
+        }
+        Ok(())
+    }
 }
 
-/// A triangle from the cutting surface.
-#[derive(Clone, Copy)]
-struct SurfaceTriangle {
-    a: Vec3,
-    b: Vec3,
-    c: Vec3,
-    normal: Vec3,
+fn edges(t: Triangle) -> [(u16, u16); 3] {
+    let [a, b, c] = t.indices;
+    [(a, b), (b, c), (c, a)]
 }
-
-/// Calculates the closest point on a triangle.
-fn closest_point_on_triangle(
-    p: Vec3,
-    a: Vec3,
-    b: Vec3,
-    c: Vec3,
-) -> Vec3 {
-    let ab = b.sub(a);
-    let ac = c.sub(a);
-    let ap = p.sub(a);
-
-    let d1 = ab.dot(ap);
-    let d2 = ac.dot(ap);
-
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return a;
+fn check_surface(m: &Mesh) -> Result<(), CutError> {
+    m.validate()?;
+    if m.triangle_count == 0 {
+        return Err(InvalidMesh);
     }
-
-    let bp = p.sub(b);
-
-    let d3 = ab.dot(bp);
-    let d4 = ac.dot(bp);
-
-    if d3 >= 0.0 && d4 <= d3 {
-        return b;
+    let ts = &m.triangles[..m.triangle_count];
+    for &t in ts {
+        for (a, b) in edges(t) {
+            let mut found = false;
+            for &q in ts {
+                if edges(q).contains(&(a, b)) {
+                    if found {
+                        return Err(InconsistentWinding);
+                    }
+                    found = true;
+                }
+            }
+        }
     }
-
-    let vc = d1 * d4 - d3 * d2;
-
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let v = d1 / (d1 - d3);
-        return a.add(ab.mul(v));
-    }
-
-    let cp = p.sub(c);
-
-    let d5 = ab.dot(cp);
-    let d6 = ac.dot(cp);
-
-    if d6 >= 0.0 && d5 <= d6 {
-        return c;
-    }
-
-    let vb = d5 * d2 - d1 * d6;
-
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let w = d2 / (d2 - d6);
-        return a.add(ac.mul(w));
-    }
-
-    let va = d3 * d6 - d5 * d4;
-
-    if va <= 0.0 && (d4 - d3) >= 0.0
-        && (d5 - d6) >= 0.0
-    {
-        let w = (d4 - d3)
-            / ((d4 - d3) + (d5 - d6));
-
-        return b.add(c.sub(b).mul(w));
-    }
-
-    let denominator = 1.0 / (va + vb + vc);
-
-    let v = vb * denominator;
-    let w = vc * denominator;
-
-    a.add(ab.mul(v)).add(ac.mul(w))
-}
-
-/// Builds a cached representation of the cutting surface.
-fn build_surface_triangles(
-    surface: &Mesh,
-    triangles: &mut [SurfaceTriangle; crate::mesh::MAX_TRIANGLES],
-) -> Result<(), CutError> {
-    if surface.triangle_count == 0 {
-        return Err(CutError::InvalidMesh);
-    }
-
-    for i in 0..surface.triangle_count {
-        let triangle = surface.triangles[i];
-
-        let a = surface.vertices[triangle.indices[0] as usize];
-        let b = surface.vertices[triangle.indices[1] as usize];
-        let c = surface.vertices[triangle.indices[2] as usize];
-
-        let normal = b.sub(a)
-            .cross(c.sub(a))
-            .normalized()
-            .ok_or(CutError::DegenerateTriangle)?;
-
-        triangles[i] = SurfaceTriangle {
-            a,
-            b,
-            c,
-            normal,
-        };
-    }
-
     Ok(())
 }
-
-/// Calculates the signed distance from a point to the nearest
-/// oriented cutting-surface triangle.
-///
-/// Negative values are on the negative-normal side.
-fn signed_surface_distance(
-    point: Vec3,
-    surface_triangles: &[SurfaceTriangle; crate::mesh::MAX_TRIANGLES],
-    surface_triangle_count: usize,
-) -> Result<f32, CutError> {
-    let mut best_distance_squared = f32::MAX;
-    let mut best_signed_distance = 0.0;
-    let mut found = false;
-
-    for i in 0..surface_triangle_count {
-        let triangle = surface_triangles[i];
-
-        let closest = closest_point_on_triangle(
-            point,
-            triangle.a,
-            triangle.b,
-            triangle.c,
-        );
-
-        let difference = point.sub(closest);
-        let distance_squared = difference.length_squared();
-
-        if !distance_squared.is_finite() {
-            return Err(CutError::InvalidMesh);
-        }
-
-        if distance_squared < best_distance_squared {
-            best_distance_squared = distance_squared;
-
-            best_signed_distance =
-                difference.dot(triangle.normal);
-
-            found = true;
-        }
-    }
-
-    if !found {
-        return Err(CutError::InvalidMesh);
-    }
-
-    if !best_signed_distance.is_finite() {
-        return Err(CutError::InvalidMesh);
-    }
-
-    if best_signed_distance.abs() <= CUT_EPSILON {
-        best_signed_distance = 0.0;
-    }
-
-    Ok(best_signed_distance)
+fn center([a, b, c]: [Vec3; 3]) -> Vec3 {
+    a.add(b).add(c).mul(1. / 3.)
 }
-
-/// Adds a point to a polygon without introducing duplicate vertices.
-fn add_polygon_point(
-    points: &mut [ClipVertex; MAX_CLIP_VERTICES],
-    count: &mut usize,
-    point: ClipVertex,
-) {
-    for i in 0..*count {
-        if points[i].position.distance_squared(point.position)
-            <= CUT_EPSILON_SQUARED
-        {
-            return;
-        }
-    }
-
-    if *count < MAX_CLIP_VERTICES {
-        points[*count] = point;
-        *count += 1;
-    }
-}
-
-/// Calculates an intersection between two signed-distance values.
-fn interpolate_clip_vertex(
-    a: ClipVertex,
-    b: ClipVertex,
-) -> ClipVertex {
-    let denominator = a.distance - b.distance;
-
-    if denominator.abs() < 1.0e-12 {
-        return a;
-    }
-
-    let mut t = a.distance / denominator;
-
-    if t < 0.0 {
-        t = 0.0;
-    }
-
-    if t > 1.0 {
-        t = 1.0;
-    }
-
-    ClipVertex {
-        position: a.position.add(
-            b.position.sub(a.position).mul(t)
-        ),
-        distance: 0.0,
-    }
-}
-
-/// Clips one original solid triangle against the negative side.
-///
-/// The resulting polygon retains the original triangle winding.
-fn clip_triangle_negative(
-    triangle: &Triangle,
-    solid: &Mesh,
-    surface_triangles: &[SurfaceTriangle; crate::mesh::MAX_TRIANGLES],
-    surface_triangle_count: usize,
-    output: &mut Mesh,
+fn append<const V: usize, const T: usize>(
+    out: &mut MeshStorage<V, T>,
+    [a, b, c]: [Vec3; 3],
 ) -> Result<(), CutError> {
-    let mut input = [ClipVertex::default(); 3];
-
-    for i in 0..3 {
-        let position =
-            solid.vertices[triangle.indices[i] as usize];
-
-        let distance = signed_surface_distance(
-            position,
-            surface_triangles,
-            surface_triangle_count,
-        )?;
-
-        input[i] = ClipVertex {
-            position,
-            distance,
-        };
-    }
-
-    let mut polygon = [ClipVertex::default(); MAX_CLIP_VERTICES];
-    let mut polygon_count = 0usize;
-
-    for i in 0..3 {
-        let current = input[i];
-        let next = input[(i + 1) % 3];
-
-        let current_inside = current.distance <= 0.0;
-        let next_inside = next.distance <= 0.0;
-
-        if current_inside && next_inside {
-            add_polygon_point(
-                &mut polygon,
-                &mut polygon_count,
-                next,
-            );
-        } else if current_inside && !next_inside {
-            let intersection =
-                interpolate_clip_vertex(current, next);
-
-            add_polygon_point(
-                &mut polygon,
-                &mut polygon_count,
-                intersection,
-            );
-        } else if !current_inside && next_inside {
-            let intersection =
-                interpolate_clip_vertex(current, next);
-
-            add_polygon_point(
-                &mut polygon,
-                &mut polygon_count,
-                intersection,
-            );
-
-            add_polygon_point(
-                &mut polygon,
-                &mut polygon_count,
-                next,
-            );
-        }
-    }
-
-    if polygon_count < 3 {
-        return Ok(());
-    }
-
-    // Add polygon vertices to the output using welding.
-    let mut indices = [0u16; MAX_CLIP_VERTICES];
-
-    for i in 0..polygon_count {
-        indices[i] = output.add_vertex_welded(
-            polygon[i].position
-        )?;
-    }
-
-    // Triangulate the clipped polygon using a fan.
-    for i in 1..(polygon_count - 1) {
-        let a = indices[0];
-        let b = indices[i];
-        let c = indices[i + 1];
-
-        if a == b || b == c || c == a {
-            continue;
-        }
-
-        let va = output.vertices[a as usize];
-        let vb = output.vertices[b as usize];
-        let vc = output.vertices[c as usize];
-
-        let area_normal = vb.sub(va).cross(vc.sub(va));
-
-        if area_normal.length_squared()
-            <= CUT_EPSILON_SQUARED
-        {
-            continue;
-        }
-
-        output.add_triangle_unique(Triangle {
-            indices: [a, b, c],
-        })?;
-    }
-
-    Ok(())
+    let indices = [
+        out.add_vertex_welded(a)?,
+        out.add_vertex_welded(b)?,
+        out.add_vertex_welded(c)?,
+    ];
+    out.add_triangle(Triangle { indices })
 }
 
-/// Cuts a solid mesh and retains the negative-normal side.
-///
-/// # Arguments
-///
-/// * `solid` - Original watertight solid mesh.
-/// * `surface` - Oriented, open cutting-surface mesh.
-/// * `output` - Receives the resulting negative-side mesh.
-///
-/// # Behavior
-///
-/// - Retains the negative-normal side.
-/// - Does not generate a cap.
-/// - Preserves original triangle winding.
-/// - Welds newly created vertices.
-/// - Uses fixed-capacity storage.
-/// - Does not allocate heap memory.
-///
-/// The output boundary along the cutting surface remains open.
-pub fn cut_negative_side(
+/// Convenience entry point using stack scratch. Prefer the explicit workspace on MCUs.
+pub fn cut_negative_side<const V: usize, const T: usize>(
     solid: &Mesh,
     surface: &Mesh,
-    output: &mut Mesh,
+    out: &mut MeshStorage<V, T>,
+) -> Result<(), CutError> {
+    cut_with_workspace(solid, surface, out, &mut Workspace::new())
+}
+
+/// Retain the negative side of an oriented cutter. Clears out on error.
+/// A successful empty result has zero vertices and triangles.
+pub fn cut_with_workspace<const V: usize, const T: usize>(
+    solid: &Mesh,
+    surface: &Mesh,
+    out: &mut MeshStorage<V, T>,
+    work: &mut Workspace,
+) -> Result<(), CutError> {
+    out.clear();
+    let result = run(solid, surface, out, work);
+    if result.is_err() {
+        out.clear()
+    }
+    result
+}
+fn run<const V: usize, const T: usize>(
+    solid: &Mesh,
+    surface: &Mesh,
+    out: &mut MeshStorage<V, T>,
+    work: &mut Workspace,
 ) -> Result<(), CutError> {
     solid.validate_watertight()?;
-    surface.validate()?;
-
-    if surface.triangle_count == 0 {
-        return Err(CutError::InvalidMesh);
+    check_surface(surface)?;
+    out.set_weld_tolerance(1e-5);
+    let origin = solid.vertices[0];
+    let mut volume = 0.;
+    for &t in &solid.triangles[..solid.triangle_count] {
+        let [a, b, c] = vertices(solid, t).map(|p| p.sub(origin));
+        volume += a.dot(b.cross(c)) as f64;
     }
-
-    output.clear();
-
-    output.set_weld_tolerance(
-        solid.weld_tolerance()
-    );
-
-    let mut surface_triangles =
-        [SurfaceTriangle {
-            a: Vec3::ZERO,
-            b: Vec3::ZERO,
-            c: Vec3::ZERO,
-            normal: Vec3::ZERO,
-        }; crate::mesh::MAX_TRIANGLES];
-
-    build_surface_triangles(
-        surface,
-        &mut surface_triangles,
-    )?;
-
-    for i in 0..solid.triangle_count {
-        clip_triangle_negative(
-            &solid.triangles[i],
-            solid,
-            &surface_triangles,
-            surface.triangle_count,
-            output,
-        )?;
+    if !volume.is_finite() || volume == 0. {
+        return Err(InvalidMesh);
     }
-
-    output.validate()?;
-
+    for &t in &solid.triangles[..solid.triangle_count] {
+        work.face.split(solid, t, surface, false, |mut p| {
+            if volume < 0. {
+                p.swap(1, 2)
+            }
+            append(out, p)
+        })?;
+    }
+    let split = out.triangle_count;
+    if split > LIMIT {
+        return Err(CapacityExceeded);
+    }
+    out.validate_watertight()?;
+    for &t in &surface.triangles[..surface.triangle_count] {
+        work.face.split(surface, t, solid, true, |p| {
+            if inside(solid, center(p))? {
+                append(out, p)?;
+            }
+            Ok(())
+        })?;
+    }
+    if out.vertex_count > LIMIT {
+        return Err(CapacityExceeded);
+    }
+    for (i, p) in work.parent.iter_mut().enumerate() {
+        *p = i as u16;
+    }
+    let ts = &out.triangles[..split];
+    let caps = &out.triangles[split..out.triangle_count];
+    // A cap boundary runs opposite the retained solid edge. Join adjacent
+    // solid fragments everywhere else, independent of distance to other folds.
+    for (i, &t) in ts.iter().enumerate() {
+        for (a, b) in edges(t) {
+            if a > b {
+                continue;
+            }
+            let j = ts
+                .iter()
+                .position(|&q| edges(q).contains(&(b, a)))
+                .ok_or(OpenBoundary)?;
+            let mut balance = 0i32;
+            for &q in caps {
+                let e = edges(q);
+                balance += e.contains(&(a, b)) as i32 - e.contains(&(b, a)) as i32;
+            }
+            match balance {
+                0 => work.join(i, j)?,
+                1 => {
+                    work.join(i, DROP)?;
+                    work.join(j, KEEP)?;
+                }
+                -1 => {
+                    work.join(i, KEEP)?;
+                    work.join(j, DROP)?;
+                }
+                _ => return Err(InconsistentWinding),
+            }
+        }
+    }
+    // A shell without a seam has no topological seed. Use its nearest
+    // oriented feature at one representative point, once for the whole shell.
+    for (i, &t) in ts.iter().enumerate() {
+        if work.root(i) < LIMIT {
+            let p = center(t.indices.map(|id| out.vertices[id as usize]));
+            let side = match classify_point(p, surface)? {
+                SurfaceSide::Negative => KEEP,
+                SurfaceSide::Positive => DROP,
+                SurfaceSide::OnSurface => return Err(KeepPointAmbiguous),
+            };
+            work.join(i, side)?;
+        }
+    }
+    let mut n = 0;
+    for i in 0..out.triangle_count {
+        if i >= split || work.root(i) == KEEP {
+            out.triangles[n] = out.triangles[i];
+            n += 1;
+        }
+    }
+    out.triangle_count = n;
+    // Reuse the component table as a vertex remap.
+    let map = &mut work.parent[..out.vertex_count];
+    map.fill(u16::MAX);
+    for t in &out.triangles[..n] {
+        for i in t.indices {
+            map[i as usize] = 0;
+        }
+    }
+    out.vertex_count = 0;
+    for (i, v) in map.iter_mut().enumerate() {
+        if *v == 0 {
+            *v = out.vertex_count as u16;
+            out.vertices[out.vertex_count] = out.vertices[i];
+            out.vertex_count += 1;
+        }
+    }
+    for t in &mut out.triangles[..n] {
+        t.indices = t.indices.map(|i| map[i as usize]);
+    }
+    if n != 0 {
+        out.validate_watertight()?;
+    }
     Ok(())
 }

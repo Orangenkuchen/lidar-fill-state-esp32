@@ -22,11 +22,22 @@ use embassy_sync::{
 };
 use embassy_time::{Duration, with_timeout};
 use gzip_bytes::gzip_bytes;
-use mesh_cut::{CutError, Mesh, Triangle, Vec3};
 use nojson::{RawJson, RawJsonValue};
 
 use crate::modules::{
-    file_manager::FileManager, glb_reader::{GlbParseError, GlbReader, get_scalar_u16_from_reader, get_vec3_f32_from_reader, parse_file_data}, html_form::Form, led_state_manager::LedStateManager, little_fs_storage::LittleFsStorage, mesh::{LidarMesh, create_lidar_mesh}, vl53l8cx_lidar_service::LidarReadingWatch
+    file_manager::FileManager, glb_reader::{
+        GlbParseError,
+        GlbReader,
+        get_scalar_u16_from_reader,
+        get_vec3_f32_from_reader,
+        parse_file_data
+    }, html_form::Form, led_state_manager::LedStateManager, little_fs_storage::LittleFsStorage, mesh::{
+        LidarMesh, create_lidar_mesh
+    }, vl53l8cx_lidar_service::LidarReadingWatch
+};
+
+use mesh_cut::{
+    CutError, CutMesh, Mesh, Triangle, Vec3, Workspace, cut_with_workspace, mesh::MeshStorage
 };
 
 pub enum WriteFileFromRequestError<E> {
@@ -58,7 +69,8 @@ enum CalculateMeshDataError {
     GlbParseError { error: GlbParseError },
     ReaderMutexFull,
     ContainerMissingIndecies,
-    ContainerMissingNormals
+    ContainerMissingNormals,
+    MeshCutError
 }
 
 /// The html of the index page of the webserver
@@ -704,11 +716,13 @@ impl<const ACTIVITY_COUNT: usize> HttpHandler<ACTIVITY_COUNT> {
                 CalculateMeshDataError::ContainerMissingNormals => {
                     error!("handle_get_fillstate > Error while loading the mesh data from the 3dmodel: ContainerMissingNormals");
                     return self.setup_500_general(conn).await;
+                },
+                CalculateMeshDataError::MeshCutError => {
+                    error!("handle_get_fillstate > Error while loading the mesh data from the 3dmodel: MeshCutError");
+                    return self.setup_500_general(conn).await;
                 }
             }
         };
-
-        // ⚠️ Hier weiter
 
         let json = nojson::json(|f| {
             f.object(|f| {
@@ -819,157 +833,217 @@ impl<const ACTIVITY_COUNT: usize> HttpHandler<ACTIVITY_COUNT> {
     }
     // endregion
 
-    async fn get_container_mesh_data(&self, settings: &Settings) -> Result<u32, CalculateMeshDataError>
-    {
-        debug!("handle_get_fillstate > Waiting for a lock on the file system...");
+    async fn get_container_mesh_data(
+        &self,
+        settings: &Settings,
+    ) -> Result<u32, CalculateMeshDataError> {
+        debug!("get_container_mesh_data > Waiting for a lock on the file system...");
         let fs = self.filesystem.lock().await;
-        trace!("handle_get_fillstate > Filesystem lock was aquired.");
+        trace!("get_container_mesh_data > Filesystem lock was acquired.");
 
-        debug!("handle_get_fillstate > Trying to open the file \"{}\" ...", GLB_FILE_PATH);
+        debug!("Opening GLB file: {}", GLB_FILE_PATH);
+
+        debug!("get_container_mesh_data > Opening the 3d model file...");
         let file = match fs.open(GLB_FILE_PATH, OpenFlags::READ) {
             Ok(file) => file,
-            Err(error) => return Err(CalculateMeshDataError::IoError { error: error })
+            Err(error) => {
+                return Err(CalculateMeshDataError::IoError { error });
+            }
         };
-        trace!("handle_get_fillstate > File was successfully opend.");
+        trace!("get_container_mesh_data > File openend.");
 
-        let mut file: StdFileReader<'_, LittleFsStorage<'static>> = StdFileReader { file: file };
+        let mut file: StdFileReader<'_, LittleFsStorage<'static>> =
+            StdFileReader { file };
 
+        debug!("get_container_mesh_data > Parsing the 3d model...");
         let glb_data = match parse_file_data(
-            &mut file, 
-            settings.main_mesh_name.clone(), 
-            settings.lidar_camera_name.clone()
+            &mut file,
+            settings.main_mesh_name.clone(),
+            settings.lidar_camera_name.clone(),
         ) {
             Ok(value) => value,
-            Err(error) => return Err(CalculateMeshDataError::GlbParseError { error })
+            Err(error) => {
+                return Err(CalculateMeshDataError::GlbParseError { error });
+            }
         };
+        trace!("get_container_mesh_data > 3d model parsed.");
 
+        // Get latest LiDAR reading.
+        debug!("get_container_mesh_data > Getting latest LiDAR reading...");
         let distances = {
-            debug!("handle_get_fillstate > Getting the latest lidar reading...");
             let mut receiver = match self.reading_watch.receiver() {
                 Some(value) => value,
-                None => return Err(CalculateMeshDataError::ReaderMutexFull)
+                None => {
+                    return Err(CalculateMeshDataError::ReaderMutexFull);
+                }
             };
+
             let lidar_reading = receiver.get().await;
-            trace!("handle_get_fillstate > Lidar reading was received.");
 
-            let mut distances: [i16; 64] = [0; 64];
+            let mut distances = [0i16; 64];
 
-            for i in 0..63
-            {
+            for i in 0..64 {
                 distances[i] = lidar_reading.zones[i].distance_mm;
             }
 
             distances
         };
+        trace!("get_container_mesh_data > Lidar reading received.");
 
-        let horizontal_fov_radians = match glb_data.lidar_camera.fov_radian {
-            Some(value) => value,
-            None => {
-                warn!("handle_get_fillstate: The loaded glb lidar camera didn't have a field of view. Defaulting to 1...");
-
+        // Determine camera field of view.
+        debug!("get_container_mesh_data > Getting the horizontal field of view of the lidar camera in the 3d model...");
+        let horizontal_fov_radians =
+            glb_data.lidar_camera.fov_radian.unwrap_or_else(|| {
+                warn!("LiDAR camera has no FOV. Defaulting to 1.0.");
                 1.0
-            }
-        };
-        let vertical_fov_radians = match glb_data.lidar_camera.aspect_ratio {
-            Some(value) => horizontal_fov_radians * value,
-            None => 1.0
-        };
+            });
+        trace!("get_container_mesh_data > Using the horizontal FOV of {}.", horizontal_fov_radians);
 
-        let lidar_mesh = create_lidar_mesh(
-            &distances,
-            vertical_fov_radians, // Vertical FOV
-            horizontal_fov_radians, // Horizontal FOV
-            10.0, // Border width
-        );
+        debug!("get_container_mesh_data > Getting the vertical field of view of the lidar camera in the 3d model...");
+        let vertical_fov_radians =
+            match glb_data.lidar_camera.aspect_ratio {
+                Some(value) => horizontal_fov_radians * value,
+                None => 1.0,
+            };
+        trace!("get_container_mesh_data > Using the vertical FOV of {}.", vertical_fov_radians);
 
-        let vertecies = get_vec3_f32_from_reader(
-            &mut file,
-            glb_data.container_mesh.vertecies.byte_offset,
-            glb_data.container_mesh.vertecies.byte_length
-        ).unwrap();
-
-        let indicies_data = match glb_data.container_mesh.indicies {
-            Some(value) => value,
-            None => return Err(CalculateMeshDataError::ContainerMissingIndecies) // TODO: Besser machen
-        };
-
-        let indicies = get_scalar_u16_from_reader(
-            &mut file, 
-            indicies_data.byte_offset, 
-            indicies_data.byte_length
-        ).unwrap();
-
-        let normals_data = match glb_data.container_mesh.normals {
-            Some(value) => value,
-            None => return Err(CalculateMeshDataError::ContainerMissingNormals) // TODO: Besser machen
-        };
-
-        let normals = get_vec3_f32_from_reader(
-            &mut file,
-            normals_data.byte_offset,
-            normals_data.byte_length
-        );
-
-        let container_positions: alloc::vec::Vec<f64> = vertecies
-            .iter()
-            .flatten()
-            .map(|&p| p as f64)
-            .collect();
-
-        let container_indices: alloc::vec::Vec<usize> = indicies
-            .iter()
-            .map(|&i| i as usize)
-            .collect();
-
-        // let container = Manifold::new(
-        //     &container_positions,
-        //     &container_indices,
-        // ).unwrap();
-
-        let lidar_positions: alloc::vec::Vec<f64> = lidar_mesh.positions
-            [..lidar_mesh.vertex_count]
-            .iter()
-            .flat_map(|v| [
-                v[0] as f64,
-                v[1] as f64,
-                v[2] as f64,
-            ])
-            .collect();
-
-        let lidar_indices: alloc::vec::Vec<usize> = lidar_mesh.indices
-            [..lidar_mesh.index_count]
-            .iter()
-            .map(|&i| i as usize)
-            .collect();
-
-        // let lidar = Manifold::new(
-        //     &lidar_positions,
-        //     &lidar_indices,
-        // ).unwrap();
-
+        debug!("get_container_mesh_data > Creating the lidar mesh from the distance measurments...");
         let lidar_mesh = create_lidar_mesh(
             &distances,
             vertical_fov_radians,
             horizontal_fov_radians,
-            10.0
+            10.0,
         );
+        trace!("get_container_mesh_data > Lidar mesh created.");
 
-        // let lidar_manifold = create_lidar_manifold(&lidar_mesh)
-        //     .unwrap();
+        // Read container vertices.
+        debug!("get_container_mesh_data > Reading the vertecies from the main container in the glb...");
+        let vertecies = get_vec3_f32_from_reader(
+            &mut file,
+            glb_data.container_mesh.vertecies.byte_offset,
+            glb_data.container_mesh.vertecies.byte_length,
+        )
+        .map_err(|_| CalculateMeshDataError::MeshCutError)?;
+        trace!("get_container_mesh_data > Vertecies from the main container received.");
 
-        // let container_manifold = create_container_manifold(
-        //     &vertecies,
-        //     &indicies,
-        // )
-        // .unwrap();
+        // Read container indices.
+        debug!("get_container_mesh_data > Reading the indicie positions from the main container in the glb...");
+        let indicies_data = match glb_data.container_mesh.indicies {
+            Some(value) => value,
+            None => {
+                return Err(
+                    CalculateMeshDataError::ContainerMissingIndecies
+                );
+            }
+        };
+        trace!("get_container_mesh_data > Indicie positions from the main container received.");
 
-        //let volume_m3 = calculate_mesh_volume(&intersection);
-        let volume_m3 = 1.0;
+        debug!("get_container_mesh_data > Reading the indicies with the Indicie positions from glb...");
+        let indicies = get_scalar_u16_from_reader(
+            &mut file,
+            indicies_data.byte_offset,
+            indicies_data.byte_length,
+        )
+        .map_err(|_| CalculateMeshDataError::MeshCutError)?;
+        trace!("get_container_mesh_data > Indiecies received.");
 
+        // Check that the container has normals.
+        debug!("get_container_mesh_data > Reading the normals positions from the main container in the glb...");
+        let normals_data = match glb_data.container_mesh.normals {
+            Some(value) => value,
+            None => {
+                return Err(
+                    CalculateMeshDataError::ContainerMissingNormals
+                );
+            }
+        };
+        trace!("get_container_mesh_data > Normals positions from the main container received.");
+
+        debug!("get_container_mesh_data > Reading the normals with the normals positions from glb...");
+        let _normals = get_vec3_f32_from_reader(
+            &mut file,
+            normals_data.byte_offset,
+            normals_data.byte_length,
+        );
+        trace!("get_container_mesh_data > Normals received.");
+
+        // --------------------------------------------------
+        // Cut container using LiDAR mesh
+        // --------------------------------------------------
+
+        // Convert container GLB mesh.
+        let solid: Mesh = create_mesh_from_glb(
+            &vertecies,
+            &indicies,
+        )
+        .map_err(|_| CalculateMeshDataError::MeshCutError)?;
+
+        // Convert LiDAR mesh.
+        let surface: Mesh = create_mesh_from_lidar(
+            &lidar_mesh,
+        )
+        .map_err(|_| CalculateMeshDataError::MeshCutError)?;
+
+        // Cut container using LiDAR mesh.
+        let mut result = CutMesh::new();
+        let mut workspace = Workspace::new();
+
+        cut_with_workspace(
+            &solid,
+            &surface,
+            &mut result,
+            &mut workspace,
+        )
+        .map_err(|_| CalculateMeshDataError::MeshCutError)?;
+
+        // --------------------------------------------------
+        // Validate result
+        // --------------------------------------------------
+
+        result
+            .validate_watertight()
+            .map_err(|_| CalculateMeshDataError::MeshCutError)?;
+
+        // --------------------------------------------------
+        // Calculate volume
+        // --------------------------------------------------
+
+        let mut volume = 0.0f64;
+
+        for triangle in &result.triangles[..result.triangle_count] {
+            let a = result.vertices[triangle.indices[0] as usize];
+            let b = result.vertices[triangle.indices[1] as usize];
+            let c = result.vertices[triangle.indices[2] as usize];
+
+            let ax = a.x as f64;
+            let ay = a.y as f64;
+            let az = a.z as f64;
+
+            let bx = b.x as f64;
+            let by = b.y as f64;
+            let bz = b.z as f64;
+
+            let cx = c.x as f64;
+            let cy = c.y as f64;
+            let cz = c.z as f64;
+
+            volume +=
+                ax * (by * cz - bz * cy)
+                + ay * (bz * cx - bx * cz)
+                + az * (bx * cy - by * cx);
+        }
+
+        let volume_m3 = volume.abs() / 6.0;
         let volume_liters = volume_m3 * 1000.0;
 
-        return Ok(volume_liters as u32);
+        debug!(
+            "Calculated container volume: {} liters",
+            volume_liters
+        );
+
+        Ok(volume_liters as u32)
     }
+
 
     // region: load_settings_from_flash
     /// Loads the Settings form the flash storage
@@ -2124,7 +2198,7 @@ fn get_query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
 }
 
 #[derive(Debug)]
-enum JsonParseError {
+pub enum JsonParseError {
     BodyTooLong,
     ReaderReadFailed,
     Utf8ConvertError { error: core::str::Utf8Error },
@@ -2301,30 +2375,96 @@ where
     WriteFileError { error: littlefs_rust::Error }
 }
 
-fn from_lidar_mesh(
-    source: &LidarMesh,
-) -> Result<Mesh, CutError> {
-    let mut mesh = Mesh::new();
+pub fn create_mesh_from_glb<const V: usize, const T: usize>(
+    positions: &[[f32; 3]],
+    indices: &[u16],
+) -> Result<MeshStorage<V, T>, CutError> {
+    let mut mesh = MeshStorage::new();
 
-    for i in 0..source.vertex_count {
-        let p = source.positions[i];
-
-        mesh.add_vertex(Vec3::new(
-            p[0],
-            p[1],
-            p[2],
-        ))?;
+    if positions.len() > V || indices.len() / 3 > T {
+        return Err(CutError::CapacityExceeded);
     }
 
-    for i in (0..source.index_count).step_by(3) {
-        mesh.add_triangle(Triangle {
-            indices: [
-                source.indices[i],
-                source.indices[i + 1],
-                source.indices[i + 2],
-            ],
-        })?;
+    if indices.len() % 3 != 0 {
+        return Err(CutError::InvalidMesh);
     }
+
+    for (i, position) in positions.iter().enumerate() {
+        mesh.vertices[i] = Vec3 {
+            x: position[0],
+            y: position[1],
+            z: position[2],
+        };
+    }
+
+    mesh.vertex_count = positions.len();
+
+    for (i, triangle_indices) in indices.chunks_exact(3).enumerate() {
+        let a = triangle_indices[0] as usize;
+        let b = triangle_indices[1] as usize;
+        let c = triangle_indices[2] as usize;
+
+        if a >= positions.len() || b >= positions.len() || c >= positions.len() {
+            return Err(CutError::InvalidMesh);
+        }
+
+        mesh.triangles[i] = Triangle {
+            indices: [a as u16, b as u16, c as u16],
+        };
+    }
+
+    mesh.triangle_count = indices.len() / 3;
+
+    Ok(mesh)
+}
+
+pub fn create_mesh_from_lidar<const V: usize, const T: usize>(
+    lidar: &LidarMesh,
+) -> Result<MeshStorage<V, T>, CutError> {
+    let mut mesh = MeshStorage::new();
+
+    let triangle_count = lidar.index_count / 3;
+
+    if lidar.vertex_count > V || triangle_count > T {
+        return Err(CutError::CapacityExceeded);
+    }
+
+    if lidar.index_count % 3 != 0 {
+        return Err(CutError::InvalidMesh);
+    }
+
+    for i in 0..lidar.vertex_count {
+        let p = lidar.positions[i];
+
+        mesh.vertices[i] = Vec3 {
+            x: p[0],
+            y: p[1],
+            z: p[2],
+        };
+    }
+
+    mesh.vertex_count = lidar.vertex_count;
+
+    for i in 0..triangle_count {
+        let offset = i * 3;
+
+        let a = lidar.indices[offset] as usize;
+        let b = lidar.indices[offset + 1] as usize;
+        let c = lidar.indices[offset + 2] as usize;
+
+        if a >= lidar.vertex_count
+            || b >= lidar.vertex_count
+            || c >= lidar.vertex_count
+        {
+            return Err(CutError::InvalidMesh);
+        }
+
+        mesh.triangles[i] = Triangle {
+            indices: [a as u16, b as u16, c as u16],
+        };
+    }
+
+    mesh.triangle_count = triangle_count;
 
     Ok(mesh)
 }

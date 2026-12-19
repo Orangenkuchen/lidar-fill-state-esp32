@@ -81,7 +81,7 @@ fn triangulate_loop(
         return Err(CutError::InvalidMesh);
     }
 
-    let first_index = loop_data.nodes[0] as usize;
+    let first_index = graph.loop_nodes[loop_data.start] as usize;
 
     if first_index >= graph.node_count {
         return Err(CutError::InvalidMesh);
@@ -93,7 +93,7 @@ fn triangulate_loop(
     let mut max = first;
 
     for i in 1..count {
-        let node = loop_data.nodes[i] as usize;
+        let node = graph.loop_nodes[loop_data.start + i] as usize;
 
         if node >= graph.node_count {
             return Err(CutError::InvalidMesh);
@@ -126,10 +126,10 @@ fn triangulate_loop(
     let mut indices = [0u16; MAX_CAP_VERTICES];
 
     for i in 0..count {
-        let node = loop_data.nodes[i] as usize;
+        let node = graph.loop_nodes[loop_data.start + i] as usize;
 
         points[i] = project(graph.nodes[node], axis);
-        indices[i] = loop_data.nodes[i];
+        indices[i] = graph.loop_nodes[loop_data.start + i];
     }
 
     let area = signed_area(&points, count);
