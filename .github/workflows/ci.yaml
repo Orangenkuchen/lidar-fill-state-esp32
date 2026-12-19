@@ -40,6 +40,29 @@ jobs:
 
           echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
 
+      - name: Diagnose container environment
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace \
+            "${{ steps.image.outputs.image }}" \
+            bash -c '
+              echo "=== PATH ==="
+              echo "$PATH"
+
+              echo "=== Rust locations ==="
+              ls -la /usr/local/cargo/bin/ || true
+              ls -la /root/.cargo/bin/ || true
+
+              echo "=== Available commands ==="
+              command -v rustc || true
+              command -v cargo || true
+              command -v rustup || true
+
+              echo "=== Environment ==="
+              env | sort
+            '
+
       - name: Build and test
         run: |
           docker run --rm \
