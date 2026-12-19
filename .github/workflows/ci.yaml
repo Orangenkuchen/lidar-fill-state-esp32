@@ -42,30 +42,12 @@ jobs:
             -f .devcontainer/compose.yaml \
             config --images | head -n 1)
 
+          if [ -z "$IMAGE" ]; then
+            echo "Could not determine container image"
+            exit 1
+          fi
+
           echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
-
-      - name: Diagnose container environment
-        run: |
-          docker run --rm \
-            -v "$GITHUB_WORKSPACE:/workspace" \
-            -w /workspace \
-            "${{ steps.image.outputs.image }}" \
-            bash -lc '
-              echo "=== PATH ==="
-              echo "$PATH"
-
-              echo "=== Rust locations ==="
-              ls -la /usr/local/cargo/bin/ || true
-              ls -la /root/.cargo/bin/ || true
-
-              echo "=== Available commands ==="
-              command -v rustc || true
-              command -v cargo || true
-              command -v rustup || true
-
-              echo "=== Environment ==="
-              env | sort
-            '
 
       - name: Build and test
         run: |
@@ -76,14 +58,33 @@ jobs:
             bash -c '
               set -euo pipefail
 
+              # Ensure Rust binaries remain accessible.
               export PATH="/usr/local/cargo/bin:$PATH"
 
               echo "=== Toolchain ==="
               rustc --version
               cargo --version
               node --version
+              npm --version
               tsc --version
-              riscv32-esp-elf-gcc --version
+
+              echo "=== ESP compiler ==="
+
+              ESP_GCC=$(find /usr/local/rustup/toolchains/esp \
+                -type f \
+                -executable \
+                -name "*gcc" \
+                -print -quit)
+
+              if [ -z "$ESP_GCC" ]; then
+                echo "No ESP GCC compiler found!"
+                find /usr/local/rustup/toolchains/esp -type f \
+                  -name "*gcc" -print
+                exit 1
+              fi
+
+              export PATH="$(dirname "$ESP_GCC"):$PATH"
+              "$ESP_GCC" --version
 
               echo "=== Prepare WiFi configuration ==="
               cd /workspace/lidar-fill-state
@@ -97,7 +98,12 @@ jobs:
 
               echo "=== Install frontend dependencies ==="
               cd /workspace/web
-              npm install
+
+              if [ -f package-lock.json ]; then
+                npm ci
+              else
+                npm install
+              fi
 
               echo "=== Formatting ==="
               cd /workspace/lidar-fill-state
@@ -121,7 +127,7 @@ jobs:
         with:
           name: esp32c6-firmware-${{ github.sha }}
           path: |
-            lidar-fill-state/target/riscv32imac-unknown-none-elf/release/
+            lidar-fill-state/target/riscv32imac-unknown-none-elf/release/*.elf
           if-no-files-found: warn
           retention-days: 30
 
