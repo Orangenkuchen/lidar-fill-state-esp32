@@ -58,7 +58,6 @@ jobs:
             bash -c '
               set -euo pipefail
 
-              # Ensure Rust binaries remain accessible.
               export PATH="/usr/local/cargo/bin:$PATH"
 
               echo "=== Toolchain ==="
@@ -69,10 +68,9 @@ jobs:
               tsc --version
 
               echo "=== Install Rust components ==="
-              rustup component add rustfmt clippy
+              rustup component add --toolchain stable rustfmt clippy
 
               echo "=== ESP compiler ==="
-
               ESP_GCC=$(find /usr/local/rustup/toolchains/esp \
                 -type f \
                 -executable \
@@ -110,7 +108,7 @@ jobs:
 
               echo "=== Formatting ==="
               cd /workspace/lidar-fill-state
-              cargo fmt --all -- --check
+              cargo +stable fmt --all -- --check
 
               echo "=== Clippy ==="
               cargo clippy --locked -- -D warnings
