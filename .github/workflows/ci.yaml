@@ -1,0 +1,108 @@
+
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and test (Dev Container)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Dev Container
+        run: |
+          docker compose \
+            --project-name lidar-ci \
+            -f .devcontainer/compose.yaml \
+            build main
+
+      - name: Get container image
+        id: image
+        run: |
+          IMAGE=$(docker compose \
+            --project-name lidar-ci \
+            -f .devcontainer/compose.yaml \
+            config --images | head -n 1)
+
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Build and test
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace \
+            "${{ steps.image.outputs.image }}" \
+            bash -lc '
+              set -euo pipefail
+
+              echo "=== Toolchain ==="
+              rustc --version
+              cargo --version
+              node --version
+
+              echo "=== Prepare WiFi configuration ==="
+              cd /workspace/lidar-fill-state
+
+              cat > wifi.env <<EOF
+              WIFI_SSID=ci-test
+              WIFI_PASSWORD=ci-test-password
+              MDNS_HOSTNAME=ci-test
+              DEVICE_NAME=ci-test
+              EOF
+
+              echo "=== Formatting ==="
+              cargo fmt --all -- --check
+
+              echo "=== Clippy ==="
+              cargo clippy --locked -- -D warnings
+
+              echo "=== Build firmware ==="
+              cargo build --release --locked
+
+              echo "=== Compile tests ==="
+              cargo test --no-run --locked
+
+              echo "=== Done ==="
+            '
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp32c6-firmware-${{ github.sha }}
+          path: |
+            lidar-fill-state/target/riscv32imac-unknown-none-elf/release/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload build artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failed-build-${{ github.sha }}
+          path: |
+            lidar-fill-state/target/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Cleanup
+        if: always()
+        run: |
+          docker compose \
+            --project-name lidar-ci \
+            -f .devcontainer/compose.yaml \
+            down --remove-orphans
