@@ -64,12 +64,17 @@ impl<E> From<edge_http::io::Error<E>> for WriteFileFromRequestError<E> {
     }
 }
 
+struct FillMeasurement {
+    volume_m3: f64,
+    distance_to_ceiling_m: Option<f32>,
+    distance_to_floor_m: Option<f32>,
+}
+
 enum CalculateMeshDataError {
     IoError { error: littlefs_rust::Error },
     GlbParseError { error: GlbParseError },
     ReaderMutexFull,
     ContainerMissingIndecies,
-    ContainerMissingNormals,
     MeshCutError
 }
 
@@ -713,10 +718,6 @@ impl<const ACTIVITY_COUNT: usize> HttpHandler<ACTIVITY_COUNT> {
                     error!("handle_get_fillstate > Error while loading the mesh data from the 3dmodel: ContainerMissingIndecies");
                     return self.setup_500_general(conn).await;
                 },
-                CalculateMeshDataError::ContainerMissingNormals => {
-                    error!("handle_get_fillstate > Error while loading the mesh data from the 3dmodel: ContainerMissingNormals");
-                    return self.setup_500_general(conn).await;
-                },
                 CalculateMeshDataError::MeshCutError => {
                     error!("handle_get_fillstate > Error while loading the mesh data from the 3dmodel: MeshCutError");
                     return self.setup_500_general(conn).await;
@@ -726,78 +727,12 @@ impl<const ACTIVITY_COUNT: usize> HttpHandler<ACTIVITY_COUNT> {
 
         let json = nojson::json(|f| {
             f.object(|f| {
-                f.member("index_count", mesh_data)
+                // Preserve the original volume key for existing clients.
+                f.member("volume_m3", mesh_data.volume_m3)?;
+                f.member("distance_to_ceiling_m", mesh_data.distance_to_ceiling_m)?;
+                f.member("distance_to_floor_m", mesh_data.distance_to_floor_m)
             })
         });
-        // let json = nojson::json(|f| {
-        //     f.object(|f| {
-        //         f.member("index_count", mesh.index_count)?;
-        //         f.member("vertex_count", mesh.vertex_count)?;
-
-        //         f.member("positions", mesh.positions)?;
-        //         f.member("uvs", mesh.uvs)?;
-        //         f.member("indices", mesh.indices)
-        //         // f.member("positions", |f| {
-        //         //     f.array(|f| {
-        //         //         for vertex in mesh.positions {
-        //         //             f.array(|f| {
-        //         //                 f.element(vertex)?;
-        //         //             });
-        //         //         }
-        //         //         Ok(())
-        //         //     })
-        //         // });
-        //         // f.member("uvs", |f| {
-        //         //     f.array(|f| {
-        //         //         for uv in mesh.uvs {
-        //         //             f.array(|f| {
-        //         //                 f.element(uv)?;
-        //         //             });
-        //         //         }
-        //         //         Ok(())
-        //         //     })
-        //         // });
-        //         // f.member("indices", |f| {
-        //         //     f.array(|f| {
-        //         //         for indici in mesh.indices {
-        //         //             f.element(indici)?;
-        //         //         }
-        //         //         Ok(())
-        //         //     })
-        //         // })
-        //     })
-        // });
-        info!("LidarMesh > json: {}", json);
-        info!("LidarMesh > json: a");
-
-
-
-
-
-
-
-
-
-
-
-
-
-        // for i in 0..64 {
-        //     distances[i] = lidar_reading.zones[i].distance_mm;
-        // }
-
-        // debug!("handle_get_fillstate > Parsing the lidar reading to json...");
-        // let json = nojson::json(|f| {
-        //     f.object(|f| {
-        //         f.member("silicon_temp_degc", lidar_reading.silicon_temp_degc)?;
-        //         f.member(
-        //             "last_read_timestamp_ms",
-        //             lidar_reading.last_read_timestamp.to_string(),
-        //         )?;
-        //         f.member("distance_mm", distances)
-        //     })
-        // });
-        // trace!("handle_get_fillstate > Parsing to json done.");
 
         debug!("handle_get_fillstate > Initialising the response...");
         match conn.initiate_response(
@@ -836,7 +771,7 @@ impl<const ACTIVITY_COUNT: usize> HttpHandler<ACTIVITY_COUNT> {
     async fn get_container_mesh_data(
         &self,
         settings: &Settings,
-    ) -> Result<u32, CalculateMeshDataError> {
+    ) -> Result<FillMeasurement, CalculateMeshDataError> {
         debug!("get_container_mesh_data > Waiting for a lock on the file system...");
         let fs = self.filesystem.lock().await;
         trace!("get_container_mesh_data > Filesystem lock was acquired.");
@@ -890,40 +825,45 @@ impl<const ACTIVITY_COUNT: usize> HttpHandler<ACTIVITY_COUNT> {
         };
         trace!("get_container_mesh_data > Lidar reading received.");
 
-        // Determine camera field of view.
-        debug!("get_container_mesh_data > Getting the horizontal field of view of the lidar camera in the 3d model...");
-        let horizontal_fov_radians =
-            glb_data.lidar_camera.fov_radian.unwrap_or_else(|| {
-                warn!("LiDAR camera has no FOV. Defaulting to 1.0.");
-                1.0
-            });
-        trace!("get_container_mesh_data > Using the horizontal FOV of {}.", horizontal_fov_radians);
-
-        debug!("get_container_mesh_data > Getting the vertical field of view of the lidar camera in the 3d model...");
-        let vertical_fov_radians =
-            match glb_data.lidar_camera.aspect_ratio {
-                Some(value) => horizontal_fov_radians * value,
-                None => 1.0,
-            };
-        trace!("get_container_mesh_data > Using the vertical FOV of {}.", vertical_fov_radians);
+        let camera = &glb_data.lidar_camera;
+        let vertical_fov_radians = camera.fov_radian.ok_or(CalculateMeshDataError::MeshCutError)?;
+        // Use the square 8 x 8 viewport when aspectRatio is absent.
+        let aspect = camera.aspect_ratio.unwrap_or(1.0);
+        if !(vertical_fov_radians > 0.0 && vertical_fov_radians < core::f32::consts::PI
+            && aspect.is_finite() && aspect > 0.0)
+        {
+            error!("Invalid LiDAR camera projection");
+            return Err(CalculateMeshDataError::MeshCutError);
+        }
+        let horizontal_fov_radians = 2.0 * libm::atanf(
+            aspect * libm::tanf(0.5 * vertical_fov_radians)
+        );
+        debug!("LiDAR FOV radians (x,y): {}, {}", horizontal_fov_radians, vertical_fov_radians);
+        debug!("LiDAR origin / 1m forward: {:?} / {:?}",
+            camera.world.point([0.0; 3]), camera.world.point([0.0, 0.0, -1.0]));
 
         debug!("get_container_mesh_data > Creating the lidar mesh from the distance measurments...");
+        if let Some(zone) = distances.iter().position(|&d| d <= 0) {
+            warn!("LiDAR zone {} has a nonpositive range of {} mm", zone, distances[zone]);
+        }
         let lidar_mesh = create_lidar_mesh(
             &distances,
             vertical_fov_radians,
             horizontal_fov_radians,
-            10.0,
+            20.0, // Radial extension in metres, preserving measured depth.
         );
         trace!("get_container_mesh_data > Lidar mesh created.");
 
         // Read container vertices.
         debug!("get_container_mesh_data > Reading the vertecies from the main container in the glb...");
-        let vertecies = get_vec3_f32_from_reader(
-            &mut file,
-            glb_data.container_mesh.vertecies.byte_offset,
-            glb_data.container_mesh.vertecies.byte_length,
-        )
-        .map_err(|_| CalculateMeshDataError::MeshCutError)?;
+        let positions = &glb_data.container_mesh.vertecies;
+        debug!("GLB positions: offset={}, packed bytes={}, stride={}",
+            positions.byte_offset, positions.byte_length, positions.byte_stride);
+        let vertecies = get_vec3_f32_from_reader(&mut file, positions)
+            .map_err(|err| {
+                error!("GLB position read failed: {:?}", err);
+                CalculateMeshDataError::MeshCutError
+            })?;
         trace!("get_container_mesh_data > Vertecies from the main container received.");
 
         // Read container indices.
@@ -939,54 +879,80 @@ impl<const ACTIVITY_COUNT: usize> HttpHandler<ACTIVITY_COUNT> {
         trace!("get_container_mesh_data > Indicie positions from the main container received.");
 
         debug!("get_container_mesh_data > Reading the indicies with the Indicie positions from glb...");
-        let indicies = get_scalar_u16_from_reader(
-            &mut file,
-            indicies_data.byte_offset,
-            indicies_data.byte_length,
-        )
-        .map_err(|_| CalculateMeshDataError::MeshCutError)?;
-        trace!("get_container_mesh_data > Indiecies received.");
+        let indicies = get_scalar_u16_from_reader(&mut file, &indicies_data)
+            .map_err(|err| {
+                error!("GLB index read failed: {:?}", err);
+                CalculateMeshDataError::MeshCutError
+            })?;
 
-        // Check that the container has normals.
-        debug!("get_container_mesh_data > Reading the normals positions from the main container in the glb...");
-        let normals_data = match glb_data.container_mesh.normals {
-            Some(value) => value,
-            None => {
-                return Err(
-                    CalculateMeshDataError::ContainerMissingNormals
-                );
-            }
-        };
-        trace!("get_container_mesh_data > Normals positions from the main container received.");
-
-        debug!("get_container_mesh_data > Reading the normals with the normals positions from glb...");
-        let _normals = get_vec3_f32_from_reader(
-            &mut file,
-            normals_data.byte_offset,
-            normals_data.byte_length,
-        );
-        trace!("get_container_mesh_data > Normals received.");
+        debug!("GLB read complete: {} vertices, {} indices", vertecies.len(), indicies.len());
 
         // --------------------------------------------------
         // Cut container using LiDAR mesh
         // --------------------------------------------------
 
         // Convert container GLB mesh.
-        let solid: Mesh = create_mesh_from_glb(
+        let mut solid: Mesh = create_mesh_from_glb(
             &vertecies,
             &indicies,
         )
-        .map_err(|_| CalculateMeshDataError::MeshCutError)?;
+        .map_err(|err| {
+            error!("create_mesh_from_glb failed: {:?}", err);
+            CalculateMeshDataError::MeshCutError
+        })?;
+
+        // The solid now owns its copy of the geometry.
+        drop(vertecies);
+        drop(indicies);
 
         // Convert LiDAR mesh.
-        let surface: Mesh = create_mesh_from_lidar(
+        let mut surface: Mesh = create_mesh_from_lidar(
             &lidar_mesh,
         )
-        .map_err(|_| CalculateMeshDataError::MeshCutError)?;
+        .map_err(|err| {
+            error!("create_mesh_from_lidar failed: {:?}", err);
+            CalculateMeshDataError::MeshCutError
+        })?;
+
+        // Weld in local coordinates first. Transform each active vertex once.
+        for (input, world) in [
+            (&mut solid, glb_data.container_mesh.world),
+            (&mut surface, camera.world),
+        ] {
+            for v in &mut input.vertices[..input.vertex_count] {
+                let [x, y, z] = world.point([v.x, v.y, v.z]);
+                *v = Vec3 { x, y, z };
+            }
+            // Preserve the discard side under a reflected transform.
+            if world.determinant() < 0.0 {
+                for face in &mut input.triangles[..input.triangle_count] {
+                    face.indices.swap(1, 2);
+                }
+            }
+        }
+
+        // Match the website: center in sensor space first, then transform.
+        let origin = camera.world.point(measurement_center(&lidar_mesh));
+        let (distance_to_ceiling_m, distance_to_floor_m) = vertical_distances(&solid, origin);
+        debug!("Fill origin {:?}, ceiling {:?} m, floor {:?} m",
+            origin, distance_to_ceiling_m, distance_to_floor_m);
 
         // Cut container using LiDAR mesh.
         let mut result = CutMesh::new();
         let mut workspace = Workspace::new();
+
+        // Compare both meshes in the coordinates actually passed to the cutter.
+        for (name, input) in [("GLB", &solid), ("LiDAR", &surface)] {
+            let mut lo = [f32::INFINITY; 3];
+            let mut hi = [f32::NEG_INFINITY; 3];
+            for v in &input.vertices[..input.vertex_count] {
+                for (i, val) in [v.x, v.y, v.z].iter().copied().enumerate() {
+                    lo[i] = lo[i].min(val);
+                    hi[i] = hi[i].max(val);
+                }
+            }
+            debug!("{} bounds (m): min={:?}, max={:?}", name, lo, hi);
+        }
 
         cut_with_workspace(
             &solid,
@@ -994,7 +960,10 @@ impl<const ACTIVITY_COUNT: usize> HttpHandler<ACTIVITY_COUNT> {
             &mut result,
             &mut workspace,
         )
-        .map_err(|_| CalculateMeshDataError::MeshCutError)?;
+        .map_err(|err| {
+            error!("cut_with_workspace failed: {:?}", err);
+            CalculateMeshDataError::MeshCutError
+        })?;
 
         // --------------------------------------------------
         // Validate result
@@ -1002,7 +971,10 @@ impl<const ACTIVITY_COUNT: usize> HttpHandler<ACTIVITY_COUNT> {
 
         result
             .validate_watertight()
-            .map_err(|_| CalculateMeshDataError::MeshCutError)?;
+            .map_err(|err| {
+                error!("validate_watertight failed: {:?}", err);
+                CalculateMeshDataError::MeshCutError
+            })?;
 
         // --------------------------------------------------
         // Calculate volume
@@ -1034,14 +1006,17 @@ impl<const ACTIVITY_COUNT: usize> HttpHandler<ACTIVITY_COUNT> {
         }
 
         let volume_m3 = volume.abs() / 6.0;
-        let volume_liters = volume_m3 * 1000.0;
 
         debug!(
-            "Calculated container volume: {} liters",
-            volume_liters
+            "Calculated container volume: {} m³",
+            volume_m3
         );
 
-        Ok(volume_liters as u32)
+        Ok(FillMeasurement {
+            volume_m3: volume_m3,
+            distance_to_ceiling_m,
+            distance_to_floor_m,
+        })
     }
 
 
@@ -2375,6 +2350,96 @@ where
     WriteFileError { error: littlefs_rust::Error }
 }
 
+// Only the first 8 x 8 positions are measurements. Reproduce the website's
+// 0.1 mm measurement border and extrusion without building another mesh.
+fn measurement_center(mesh: &LidarMesh) -> [f32; 3] {
+    const SIDE: usize = 8;
+    const BORDER: f32 = 0.0001;
+    let grid = &mesh.positions[..SIDE * SIDE];
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for p in grid {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let cx = (lo[0] + hi[0]) * 0.5;
+    let cy = (lo[1] + hi[1]) * 0.5;
+    for (i, p) in grid.iter().enumerate() {
+        let row = i / SIDE;
+        let col = i % SIDE;
+        if row != 0 && row != SIDE - 1 && col != 0 && col != SIDE - 1 {
+            continue;
+        }
+        let dx = p[0] - cx;
+        let dy = p[1] - cy;
+        let len = libm::sqrtf(dx * dx + dy * dy);
+        if len > 1e-8 {
+            let x = p[0] + BORDER * dx / len;
+            let y = p[1] + BORDER * dy / len;
+            lo[0] = lo[0].min(x);
+            hi[0] = hi[0].max(x);
+            lo[1] = lo[1].min(y);
+            hi[1] = hi[1].max(y);
+        }
+    }
+    lo[2] -= BORDER;
+    core::array::from_fn(|k| (lo[k] + hi[k]) * 0.5)
+}
+
+// Project onto XZ and interpolate the Y of every hit. Both windings count.
+// The nearest nonnegative distance in each direction wins independently.
+fn vertical_distances(solid: &Mesh, origin: [f32; 3]) -> (Option<f32>, Option<f32>) {
+    let mut up = f32::INFINITY;
+    let mut down = f32::INFINITY;
+    for face in &solid.triangles[..solid.triangle_count] {
+        let [a, b, c] = face.indices.map(|id| &solid.vertices[id as usize]);
+        let Some(dy) = vertical_hit(origin, a, b, c) else { continue };
+        if dy >= 0.0 { up = up.min(dy); }
+        if dy <= 0.0 { down = down.min(-dy); }
+    }
+    (up.is_finite().then_some(up), down.is_finite().then_some(down))
+}
+
+fn vertical_hit(origin: [f32; 3], a: &Vec3, b: &Vec3, c: &Vec3) -> Option<f32> {
+    let edge = |p: &Vec3, q: &Vec3| {
+        let px = p.x as f64 - origin[0] as f64;
+        let pz = p.z as f64 - origin[2] as f64;
+        let qx = q.x as f64 - origin[0] as f64;
+        let qz = q.z as f64 - origin[2] as f64;
+        px * qz - pz * qx
+    };
+    let wa = edge(b, c);
+    let wb = edge(c, a);
+    let wc = edge(a, b);
+    if (wa < 0.0 || wb < 0.0 || wc < 0.0) && (wa > 0.0 || wb > 0.0 || wc > 0.0) {
+        return None;
+    }
+    let area = wa + wb + wc;
+    if area == 0.0 { return None; }
+    let y = origin[1] as f64;
+    let dy = (wa * (a.y as f64 - y) + wb * (b.y as f64 - y)
+        + wc * (c.y as f64 - y)) / area;
+    Some(dy as f32)
+}
+
+#[cfg(test)]
+mod fill_distance_tests {
+    use super::*;
+
+    #[test]
+    fn slope_edges_and_winding() {
+        let a = Vec3 { x: 0.0, y: 1.0, z: 0.0 };
+        let b = Vec3 { x: 2.0, y: 3.0, z: 0.0 };
+        let c = Vec3 { x: 0.0, y: 1.0, z: 2.0 };
+        assert_eq!(vertical_hit([0.5, 1.0, 0.5], &a, &b, &c), Some(0.5));
+        assert_eq!(vertical_hit([1.0, 3.0, 1.0], &c, &b, &a), Some(-1.0));
+        assert_eq!(vertical_hit([2.0, 1.0, 2.0], &a, &b, &c), None);
+        assert_eq!(vertical_hit([0.0; 3], &a, &a, &c), None);
+    }
+}
+
 pub fn create_mesh_from_glb<const V: usize, const T: usize>(
     positions: &[[f32; 3]],
     indices: &[u16],
@@ -2382,10 +2447,12 @@ pub fn create_mesh_from_glb<const V: usize, const T: usize>(
     let mut mesh = MeshStorage::new();
 
     if positions.len() > V || indices.len() / 3 > T {
+        error!("GLB capacity exceeded: vertices {}/{}, triangles {}/{}", positions.len(), V, indices.len() / 3, T);
         return Err(CutError::CapacityExceeded);
     }
 
     if indices.len() % 3 != 0 {
+        error!("GLB index count {} is not divisible by 3", indices.len());
         return Err(CutError::InvalidMesh);
     }
 
@@ -2405,6 +2472,7 @@ pub fn create_mesh_from_glb<const V: usize, const T: usize>(
         let c = triangle_indices[2] as usize;
 
         if a >= positions.len() || b >= positions.len() || c >= positions.len() {
+            error!("GLB triangle {} has indices [{}, {}, {}] for {} vertices", i, a, b, c, positions.len());
             return Err(CutError::InvalidMesh);
         }
 
@@ -2415,7 +2483,68 @@ pub fn create_mesh_from_glb<const V: usize, const T: usize>(
 
     mesh.triangle_count = indices.len() / 3;
 
+    if glb_edges_paired(&mesh.triangles[..mesh.triangle_count]) {
+        debug!("GLB edge check passed with original indices");
+        return Ok(mesh);
+    }
+
+    // An export can split a position at a UV or normal seam. Only the
+    // geometry is used for cutting. Never snap nearby, distinct positions.
+    let mut remap = [0u16; V];
+    mesh.vertex_count = 0;
+    for (i, &p) in positions.iter().enumerate() {
+        if let Some(first) = positions[..i].iter().position(|q| *q == p) {
+            remap[i] = remap[first];
+        } else {
+            if mesh.vertex_count > u16::MAX as usize {
+                return Err(CutError::CapacityExceeded);
+            }
+            remap[i] = mesh.vertex_count as u16;
+            mesh.vertices[mesh.vertex_count] = Vec3 { x: p[0], y: p[1], z: p[2] };
+            mesh.vertex_count += 1;
+        }
+    }
+    debug!("GLB exact weld: {} -> {} vertices", positions.len(), mesh.vertex_count);
+    for (face, tri) in mesh.triangles[..mesh.triangle_count].iter_mut().enumerate() {
+        for id in &mut tri.indices {
+            *id = remap[*id as usize];
+        }
+        let [a, b, c] = tri.indices;
+        if a == b || b == c || c == a {
+            error!("GLB face {} collapses after welding", face);
+            return Err(CutError::InvalidMesh);
+        }
+    }
+    if !glb_edges_paired(&mesh.triangles[..mesh.triangle_count]) {
+        error!("GLB still has unpaired or non-manifold edges after exact weld");
+        return Err(CutError::InvalidMesh);
+    }
+    debug!("GLB edge check passed after exact weld");
     Ok(mesh)
+}
+
+fn glb_edges_paired(faces: &[Triangle]) -> bool {
+    for (face, tri) in faces.iter().enumerate() {
+        for k in 0..3 {
+            let a = tri.indices[k];
+            let b = tri.indices[(k + 1) % 3];
+            let mut forward = 0usize;
+            let mut reverse = 0usize;
+            for other in faces {
+                for j in 0..3 {
+                    let edge = (other.indices[j], other.indices[(j + 1) % 3]);
+                    if edge == (a, b) { forward += 1; }
+                    if edge == (b, a) { reverse += 1; }
+                }
+            }
+            if a == b || forward != 1 || reverse != 1 {
+                warn!("GLB edge mismatch at face {}: {} -> {}, forward={}, reverse={}",
+                    face, a, b, forward, reverse);
+                return false;
+            }
+        }
+    }
+    true
 }
 
 pub fn create_mesh_from_lidar<const V: usize, const T: usize>(
@@ -2426,10 +2555,12 @@ pub fn create_mesh_from_lidar<const V: usize, const T: usize>(
     let triangle_count = lidar.index_count / 3;
 
     if lidar.vertex_count > V || triangle_count > T {
+        error!("LiDAR capacity exceeded: vertices {}/{}, triangles {}/{}", lidar.vertex_count, V, triangle_count, T);
         return Err(CutError::CapacityExceeded);
     }
 
     if lidar.index_count % 3 != 0 {
+        error!("LiDAR index count {} is not divisible by 3", lidar.index_count);
         return Err(CutError::InvalidMesh);
     }
 
@@ -2456,6 +2587,7 @@ pub fn create_mesh_from_lidar<const V: usize, const T: usize>(
             || b >= lidar.vertex_count
             || c >= lidar.vertex_count
         {
+            error!("LiDAR triangle {} has indices [{}, {}, {}] for {} vertices", i, a, b, c, lidar.vertex_count);
             return Err(CutError::InvalidMesh);
         }
 

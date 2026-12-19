@@ -70,7 +70,9 @@ impl Display for GlbParseError {
 
 #[derive(Debug)]
 pub enum ParseGlbBinPartError {
-    LengthInvalid
+    LengthInvalid,
+    ReadFailed,
+    OutOfMemory,
 }
 
 /// Checks the magic_number if it is a glb
@@ -126,63 +128,28 @@ pub fn parse_file_data<R: GlbReader>(
     let json = GlbJsonChunk::try_from(raw_json.value())
         .map_err(|_| GlbParseError::InvalidJson { debug: 12})?;
 
-    let mut container_mesh: Option<GlbMesh> = None;
-    let mut lidar_camera: Option<GlbCamera> = None;
-    
-    for node in json.nodes {
-        if node.mesh.is_some() &&
-           node.name.as_deref().is_some_and(|f|f == container_mesh_name) {
-            container_mesh = Some(
-                GlbMesh {
-                    vertecies: GlbChunkData { byte_offset: 0, byte_length: 0, accessor_type: AccessorType::SCALAR, component_type: ComponentType::I8 },
-                    indicies: None,
-                    normals: None,
-                    rotation: node.rotation,
-                    translation: node.translation,
-                    scale: node.scale,
-                    matrix: node.matrix,
-                }
-            )
-        } else if node.camera.is_some() && 
-                  node.name.is_some_and(|f|f == lidar_camera_name) {
-            lidar_camera = Some(
-                GlbCamera {
-                    aspect_ratio: None,
-                    fov_radian: None,
-                    rotation: node.rotation,
-                    translation: node.translation,
-                    scale: node.scale,
-                    matrix: node.matrix,
-                }
-            )
-        }
-    }
-
-    let mut container_mesh = container_mesh
+    // Names select instances in the active scene. Resource names may differ.
+    let (main_node, main_world) = json.find_instance(&container_mesh_name, false)?;
+    let (sensor, sensor_world) = json.find_instance(&lidar_camera_name, true)?;
+    let container_json_mesh = main_node.mesh.and_then(|i| json.meshes.get(i as usize))
         .ok_or(GlbParseError::ContainerMeshNotFound)?;
-    let mut lidar_camera = lidar_camera
+    let perspective = sensor.camera.and_then(|i| json.cameras.get(i as usize))
+        .and_then(|c| c.perspective.as_ref())
         .ok_or(GlbParseError::LidarCameraNotFound)?;
-
-    for camera in json.cameras {
-        if camera.name.is_some_and(|f| f == lidar_camera_name) {
-            lidar_camera.aspect_ratio = camera.perspective.aspect_ratio;
-            lidar_camera.fov_radian = Some(camera.perspective.yfov)
-        }
-    }
-
-    let mut container_json_mesh: Option<GlbJsonMesh> = None;
-    for mesh in json.meshes {
-        if mesh.name.as_deref() == Some(container_mesh_name.as_str()) {
-            container_json_mesh = Some(mesh);
-            break;
-        }
-    }
-
-    let container_json_mesh = container_json_mesh
-        .ok_or(GlbParseError::ContainerMeshNotFound)?;
-
-    if container_json_mesh.primitives.len() < 1 {    
-        return Err(GlbParseError::InvalidJson { debug: 1 }); // TODO: Besserer Feler
+    let lidar_camera = GlbCamera {
+        aspect_ratio: perspective.aspect_ratio,
+        fov_radian: Some(perspective.yfov),
+        rotation: sensor.rotation,
+        translation: sensor.translation,
+        scale: sensor.scale,
+        matrix: sensor.matrix,
+        world: sensor_world,
+    };
+    // Never silently compute only part of a multi-material container.
+    if container_json_mesh.primitives.len() != 1
+        || container_json_mesh.primitives[0].mode != 4
+    {
+        return Err(GlbParseError::InvalidJson { debug: 14 });
     }
 
     // Read BIN chunk header
@@ -193,73 +160,36 @@ pub fn parse_file_data<R: GlbReader>(
     // The reader is now positioned at the beginning of BIN data.
     let glb_bin_chunk_data_start = read_file_bytes;
 
-    let mut buffer_views_absolute: Vec<GlbBufferViewPosition> = Vec::new();
-
-    for i in 0..json.accessors.len() {
-        let accessor = json.accessors.get(i).unwrap();
-
-        buffer_views_absolute.push(
-            GlbBufferViewPosition {
-                length: json.buffer_views[i].byte_length,
-                start: glb_bin_chunk_data_start + json.buffer_views[i].byte_offset,
-                accessory_type: accessor.r#type,
-                component_type: accessor.component_type
-            }
-        );
+    if bin_chunk.data.chunk_type != GlbChunkType::Binary as u32
+        || glb_bin_chunk_data_start.checked_add(bin_chunk.data.length)
+            .filter(|&end| end <= header.data.file_length).is_none()
+    {
+        return Err(GlbParseError::FileTooShort);
     }
 
-    match container_json_mesh.primitives[0].attributes {
-        None => {},
-        Some(ref attributes ) => {
-            let buffer_view_position: &GlbBufferViewPosition = match buffer_views_absolute.get(attributes.position as usize) {
-                None => return Err(GlbParseError::InvalidJson { debug: 2 }),
-                Some(element) => element
-            };
-
-            container_mesh.vertecies.byte_offset = buffer_view_position.start;
-            container_mesh.vertecies.byte_length = buffer_view_position.length;
-            container_mesh.vertecies.accessor_type = buffer_view_position.accessory_type;
-            container_mesh.vertecies.component_type = buffer_view_position.component_type;
-
-            match attributes.normal {
-                None => {},
-                Some(normal) => {
-                    let buffer_view_position: &GlbBufferViewPosition = match buffer_views_absolute.get(normal as usize) {
-                        None => return Err(GlbParseError::InvalidJson { debug: 3 }),
-                        Some(element) => element
-                    };
-
-                    container_mesh.normals = Some(
-                        GlbChunkData {
-                            byte_offset: buffer_view_position.start,
-                            byte_length: buffer_view_position.length,
-                            accessor_type: buffer_view_position.accessory_type,
-                            component_type: buffer_view_position.component_type
-                        }
-                    );
-                }
-            }
-        }
-    }
-
-    match container_json_mesh.primitives[0].indices {
-        None => {},
-        Some(indicies) => {
-            let buffer_view_position: &GlbBufferViewPosition = match buffer_views_absolute.get(indicies as usize) {
-                None => return Err(GlbParseError::InvalidJson { debug: 4 }),
-                Some(element) => element
-            };
-
-            container_mesh.indicies = Some(
-                GlbChunkData {
-                    byte_offset: buffer_view_position.start,
-                    byte_length: buffer_view_position.length,
-                    accessor_type: buffer_view_position.accessory_type,
-                    component_type: buffer_view_position.component_type
-                }
-            );
-        }
-    }
+    let primitive = &container_json_mesh.primitives[0];
+    let attributes = primitive.attributes.as_ref()
+        .ok_or(GlbParseError::InvalidJson { debug: 2 })?;
+    let resolve = |index, kind, component| {
+        resolve_accessor(
+            &json.accessors, &json.buffer_views, index, kind, component,
+            glb_bin_chunk_data_start, bin_chunk.data.length,
+        )
+    };
+    let container_mesh = GlbMesh {
+        vertecies: resolve(attributes.position, AccessorType::VEC3, ComponentType::F32)?,
+        normals: attributes.normal
+            .map(|i| resolve(i, AccessorType::VEC3, ComponentType::F32))
+            .transpose()?,
+        indicies: primitive.indices
+            .map(|i| resolve(i, AccessorType::SCALAR, ComponentType::U16))
+            .transpose()?,
+        rotation: main_node.rotation,
+        translation: main_node.translation,
+        scale: main_node.scale,
+        matrix: main_node.matrix,
+        world: main_world,
+    };
 
     Ok(GlbData {
         header: header.data,
@@ -268,56 +198,114 @@ pub fn parse_file_data<R: GlbReader>(
     })
 }
 
+// Resolve only the accessors used by the selected primitive.
+fn resolve_accessor(
+    accessors: &[GlbJsonAccessor],
+    views: &[GlbJsonBufferView],
+    index: u32,
+    kind: AccessorType,
+    component: ComponentType,
+    bin_start: u32,
+    bin_length: u32,
+) -> Result<GlbChunkData, GlbParseError> {
+    let invalid = || GlbParseError::InvalidJson { debug: 13 };
+    let accessor = accessors.get(index as usize).ok_or_else(invalid)?;
+    let view = views.get(accessor.buffer_view as usize).ok_or_else(invalid)?;
+    if accessor.r#type != kind || accessor.component_type != component
+        || accessor.count == 0 || view.buffer != 0
+        || view.byte_offset.checked_add(view.byte_length).ok_or_else(invalid)? > bin_length
+    {
+        return Err(invalid());
+    }
+
+    let width = match (kind, component) {
+        (AccessorType::VEC3, ComponentType::F32) => 12,
+        (AccessorType::SCALAR, ComponentType::U16) if view.byte_stride.is_none() => 2,
+        _ => return Err(invalid()),
+    };
+    let stride = view.byte_stride.unwrap_or(width);
+    if stride < width || stride > 252 || (width == 12 && stride % 4 != 0) {
+        return Err(invalid());
+    }
+
+    // Only the final element's own bytes must fit after its starting offset.
+    let end = (accessor.count - 1).checked_mul(stride)
+        .and_then(|n| n.checked_add(accessor.byte_offset))
+        .and_then(|n| n.checked_add(width))
+        .ok_or_else(invalid)?;
+    if end > view.byte_length {
+        return Err(invalid());
+    }
+    let byte_offset = bin_start.checked_add(view.byte_offset)
+        .and_then(|n| n.checked_add(accessor.byte_offset))
+        .ok_or_else(invalid)?;
+    Ok(GlbChunkData {
+        byte_offset,
+        byte_length: accessor.count.checked_mul(width).ok_or_else(invalid)?,
+        byte_stride: stride,
+        accessor_type: kind,
+        component_type: component,
+    })
+}
+
+fn read_elements<R: GlbReader, T>(
+    reader: &mut R,
+    data: &GlbChunkData,
+    width: usize,
+    decode: impl Fn(&[u8]) -> T,
+) -> Result<Vec<T>, ParseGlbBinPartError> {
+    use self::ParseGlbBinPartError::{LengthInvalid, OutOfMemory, ReadFailed};
+
+    let length = data.byte_length as usize;
+    let stride = data.byte_stride as usize;
+    let mut buffer = [0u8; 504];
+    if length == 0 || length % width != 0 || stride < width || stride > buffer.len() {
+        return Err(LengthInvalid);
+    }
+
+    let count = length / width;
+    reader.seek(data.byte_offset).map_err(|_| ReadFailed)?;
+    let mut values = Vec::new();
+    values.try_reserve_exact(count).map_err(|_| OutOfMemory)?;
+    while values.len() < count {
+        let remaining = count - values.len();
+        let batch = remaining.min(buffer.len() / stride);
+        let size = if batch == remaining {
+            (batch - 1) * stride + width
+        } else {
+            batch * stride
+        };
+        let mut filled = 0;
+        while filled < size {
+            let n = reader.read(&mut buffer[filled..size]).map_err(|_| ReadFailed)? as usize;
+            if n == 0 || n > size - filled {
+                return Err(ReadFailed);
+            }
+            filled += n;
+        }
+        for element in buffer[..size].chunks(stride) {
+            values.push(decode(&element[..width]));
+        }
+    }
+    Ok(values)
+}
+
 pub fn get_vec3_f32_from_reader<R: GlbReader>(
     reader: &mut R,
-    offset: u32,
-    length: u32
+    data: &GlbChunkData,
 ) -> Result<Vec<[f32; 3]>, ParseGlbBinPartError> {
-    let mut bytes = vec![0u8; length as usize];
-
-    reader.seek(offset).unwrap();
-    reader.read(&mut bytes).unwrap();
-
-    if length % 12 as u32 != 0 {
-        return Err(ParseGlbBinPartError::LengthInvalid);
-    }
-
-    let mut vertices = Vec::new();
-
-    for chunk in bytes.chunks_exact(12) {
-        let x = f32::from_le_bytes(chunk[0..4].try_into().unwrap());
-        let y = f32::from_le_bytes(chunk[4..8].try_into().unwrap());
-        let z = f32::from_le_bytes(chunk[8..12].try_into().unwrap());
-
-        vertices.push([x, y, z]);
-    }
-
-    Ok(vertices)
+    read_elements(reader, data, 12, |b| [
+        f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+        f32::from_le_bytes([b[4], b[5], b[6], b[7]]),
+        f32::from_le_bytes([b[8], b[9], b[10], b[11]]),
+    ])
 }
 
 pub fn get_scalar_u16_from_reader<R: GlbReader>(
     reader: &mut R,
-    offset: u32,
-    length: u32
+    data: &GlbChunkData,
 ) -> Result<Vec<u16>, ParseGlbBinPartError> {
-    let mut bytes = vec![0u8; length as usize];
-
-    reader.seek(offset).unwrap();
-    reader.read(&mut bytes).unwrap();
-
-    if length % 2 as u32 != 0 {
-        return Err(ParseGlbBinPartError::LengthInvalid);
-    }
-
-    let mut vertices = Vec::new();
-
-    for chunk in bytes.chunks_exact(2) {
-        vertices.push(
-            u16::from_le_bytes(chunk.try_into().unwrap())
-        );
-    }
-
-    Ok(vertices)
+    read_elements(reader, data, 2, |b| u16::from_le_bytes([b[0], b[1]]))
 }
 
 /// Parses the header from the glb file
@@ -407,7 +395,123 @@ pub struct GlbChunk {
     chunk_type: u32
 }
 
+struct GlbScene {
+    nodes: Vec<u32>,
+}
+
+impl<'text, 'raw> TryFrom<RawJsonValue<'text, 'raw>> for GlbScene {
+    type Error = JsonParseError;
+
+    fn try_from(value: RawJsonValue<'text, 'raw>) -> Result<Self, Self::Error> {
+        Ok(Self { nodes: array_member(value, "nodes")? })
+    }
+}
+
+/// Column-major glTF affine transform, including all ancestors.
+#[derive(Clone, Copy)]
+pub struct World([f32; 16]);
+
+impl World {
+    fn local(node: &GlbJsonNode) -> Result<Self, GlbParseError> {
+        if let Some(matrix) = node.matrix {
+            return Ok(Self(matrix));
+        }
+        let [tx, ty, tz] = node.translation.unwrap_or([0.0; 3]);
+        let [sx, sy, sz] = node.scale.unwrap_or([1.0; 3]);
+        let [x, y, z, w] = node.rotation.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+        let norm = x*x + y*y + z*z + w*w;
+        if !norm.is_finite() || norm <= 0.0 {
+            return Err(GlbParseError::InvalidJson { debug: 15 });
+        }
+        let k = 2.0 / norm;
+        Ok(Self([
+            sx*(1.0-k*(y*y+z*z)), sx*k*(x*y+z*w), sx*k*(x*z-y*w), 0.0,
+            sy*k*(x*y-z*w), sy*(1.0-k*(x*x+z*z)), sy*k*(y*z+x*w), 0.0,
+            sz*k*(x*z+y*w), sz*k*(y*z-x*w), sz*(1.0-k*(x*x+y*y)), 0.0,
+            tx, ty, tz, 1.0,
+        ]))
+    }
+
+    fn compose(self, child: Self) -> Self {
+        let mut out = [0.0; 16];
+        for col in 0..4 {
+            for row in 0..4 {
+                for k in 0..4 {
+                    out[4*col+row] += self.0[4*k+row] * child.0[4*col+k];
+                }
+            }
+        }
+        Self(out)
+    }
+
+    pub fn point(self, [x, y, z]: [f32; 3]) -> [f32; 3] {
+        let m = self.0;
+        core::array::from_fn(|i| m[i]*x + m[4+i]*y + m[8+i]*z + m[12+i])
+    }
+
+    pub fn determinant(self) -> f32 {
+        let m = self.0;
+        m[0]*(m[5]*m[10]-m[6]*m[9]) - m[4]*(m[1]*m[10]-m[2]*m[9])
+            + m[8]*(m[1]*m[6]-m[2]*m[5])
+    }
+}
+
+impl GlbJsonChunk {
+    fn find_instance(&self, name: &str, camera: bool)
+        -> Result<(&GlbJsonNode, World), GlbParseError>
+    {
+        let invalid = || GlbParseError::InvalidJson { debug: 16 };
+        let scene = if self.scenes.is_empty() && self.scene.is_none() {
+            None
+        } else {
+            Some(self.scenes.get(self.scene.unwrap_or(0) as usize).ok_or_else(invalid)?)
+        };
+        let mut found = None;
+        for (i, node) in self.nodes.iter().enumerate() {
+            if node.name.as_deref() != Some(name)
+                || (camera && node.camera.is_none()) || (!camera && node.mesh.is_none())
+            {
+                continue;
+            }
+            // Walk upwards without recursion or a full matrix table on the ESP.
+            let mut index = i as u32;
+            let mut world = World::local(node)?;
+            let mut hops = 0;
+            loop {
+                if scene.is_some_and(|s| s.nodes.contains(&index)) {
+                    break;
+                }
+                let mut parents = self.nodes.iter().enumerate()
+                    .filter(|(_, n)| n.children.contains(&index));
+                let Some((parent, p)) = parents.next() else { break };
+                hops += 1;
+                if hops >= self.nodes.len() || parents.next().is_some() {
+                    return Err(invalid());
+                }
+                world = World::local(p)?.compose(world);
+                index = parent as u32;
+            }
+            if scene.is_some_and(|s| !s.nodes.contains(&index)) {
+                continue;
+            }
+            if found.is_some() || !world.0.iter().all(|v| v.is_finite())
+                || !world.determinant().is_finite() || world.determinant() == 0.0
+            {
+                return Err(invalid());
+            }
+            found = Some((node, world));
+        }
+        found.ok_or(if camera {
+            GlbParseError::LidarCameraNotFound
+        } else {
+            GlbParseError::ContainerMeshNotFound
+        })
+    }
+}
+
 pub struct GlbJsonChunk {
+    scene: Option<u32>,
+    scenes: Vec<GlbScene>,
     pub generated_by: Option<String>,
     pub meshes: Vec<GlbJsonMesh>,
     pub cameras: Vec<GlbJsonCamera>,
@@ -417,6 +521,7 @@ pub struct GlbJsonChunk {
 }
 
 pub struct GlbJsonNode {
+    children: Vec<u32>,
     pub mesh: Option<u32>,
     pub camera: Option<u32>,
     pub name: Option<String>,
@@ -428,7 +533,7 @@ pub struct GlbJsonNode {
 
 pub struct GlbJsonCamera {
     pub name: Option<String>,
-    pub perspective: GlbJsonCameraPerspective,
+    pub perspective: Option<GlbJsonCameraPerspective>,
 }
 
 pub struct GlbJsonCameraPerspective {
@@ -442,6 +547,7 @@ pub struct GlbJsonMesh {
 }
 
 pub struct GlbJsonPrimitive {
+    mode: u32,
     pub indices: Option<u32>,
     pub attributes: Option<GlbJsonAttribute>
 }
@@ -518,12 +624,15 @@ impl TryFrom<&str> for AccessorType {
 
 pub struct GlbJsonAccessor {
     pub buffer_view: u32,
+    pub byte_offset: u32,
     pub component_type: ComponentType,
     pub count: u32,
     pub r#type: AccessorType
 }
 
 pub struct GlbJsonBufferView {
+    pub buffer: u32,
+    pub byte_stride: Option<u32>,
     pub byte_offset: u32,
     pub byte_length: u32,
 }
@@ -559,6 +668,8 @@ impl<'text, 'raw> TryFrom<RawJsonValue<'text, 'raw>> for GlbJsonChunk {
         let asset = value.to_member("asset")?.required()?;
 
         Ok(Self {
+            scene: optional_member(value, "scene")?,
+            scenes: array_member(value, "scenes")?,
             generated_by: optional_member(asset, "generator")?,
             meshes: array_member(value, "meshes")?,
             cameras: array_member(value, "cameras")?,
@@ -574,6 +685,7 @@ impl<'text, 'raw> TryFrom<RawJsonValue<'text, 'raw>> for GlbJsonNode {
 
     fn try_from(value: RawJsonValue<'text, 'raw>) -> Result<Self, Self::Error> {
         Ok(Self {
+            children: array_member(value, "children")?,
             mesh: optional_member(value, "mesh")?,
             camera: optional_member(value, "camera")?,
             name: optional_member(value, "name")?,
@@ -591,7 +703,7 @@ impl<'text, 'raw> TryFrom<RawJsonValue<'text, 'raw>> for GlbJsonCamera {
     fn try_from(value: RawJsonValue<'text, 'raw>) -> Result<Self, Self::Error> {
         Ok(Self {
             name: optional_member(value, "name")?,
-            perspective: value.to_member("perspective")?.required()?.try_into()?,
+            perspective: optional_member(value, "perspective")?,
         })
     }
 }
@@ -623,6 +735,7 @@ impl<'text, 'raw> TryFrom<RawJsonValue<'text, 'raw>> for GlbJsonPrimitive {
 
     fn try_from(value: RawJsonValue<'text, 'raw>) -> Result<Self, Self::Error> {
         Ok(Self {
+            mode: optional_member(value, "mode")?.unwrap_or(4),
             indices: optional_member(value, "indices")?,
             attributes: optional_member(value,"attributes")?
         })
@@ -648,6 +761,7 @@ impl<'text, 'raw> TryFrom<RawJsonValue<'text, 'raw>> for GlbJsonAccessor {
         let component_type_string: u32 = value.to_member("componentType")?.required()?.try_into().unwrap();
         
         Ok(Self {
+            byte_offset: optional_member(value, "byteOffset")?.unwrap_or(0),
             buffer_view: value.to_member("bufferView")?.required()?.try_into()?,
             count: value.to_member("count")?.required()?.try_into()?,
             r#type: type_string.try_into().unwrap(),
@@ -662,6 +776,8 @@ impl<'text, 'raw> TryFrom<RawJsonValue<'text, 'raw>> for GlbJsonBufferView {
     fn try_from(value: RawJsonValue<'text, 'raw>) -> Result<Self, Self::Error> {
         Ok(Self {
             byte_offset: optional_member(value, "byteOffset")?.unwrap_or(0),
+            buffer: value.to_member("buffer")?.required()?.try_into()?,
+            byte_stride: optional_member(value, "byteStride")?,
             byte_length: value.to_member("byteLength")?.required()?.try_into()?,
         })
     }
@@ -679,8 +795,10 @@ pub struct GlbData {
 pub struct GlbChunkData {
     // The offset relative to the start of the glb file where this chunk starts
     pub byte_offset: u32,
-    /// The length of the chunk
+    /// Packed data length, excluding interleaved attributes.
     pub byte_length: u32,
+    /// Distance between consecutive elements in the file.
+    pub byte_stride: u32,
     /// The structure of the values in the chunk
     pub accessor_type: AccessorType,
     /// The type of the values in the structure in the chunk
@@ -688,6 +806,7 @@ pub struct GlbChunkData {
 }
 
 pub struct GlbMesh {
+    pub world: World,
     /// The Data of the Vertecies of the Mesh
     pub vertecies: GlbChunkData,
     /// The Data of the Indecies of the Mesh
@@ -701,6 +820,7 @@ pub struct GlbMesh {
 }
 
 pub struct GlbCamera {
+    pub world: World,
     /// The aspec ratio of the camera (width / height)
     pub aspect_ratio: Option<f32>,
     /// The fov of the camara in radians
@@ -711,9 +831,85 @@ pub struct GlbCamera {
     pub matrix: Option<[f32; 16]>,
 }
 
-pub struct GlbBufferViewPosition {
-    start: u32,
-    length: u32,
-    accessory_type: AccessorType,
-    component_type: ComponentType
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+
+    #[test]
+    fn nested_camera_uses_active_scene_and_parent_matrix() {
+        let text = r#"{
+            "asset":{"version":"2.0"}, "scene":1,
+            "scenes":[{"nodes":[0]},{"nodes":[1]}],
+            "nodes":[
+                {"name":"Sensor","camera":1},
+                {"children":[2],"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,3,4,5,1]},
+                {"name":"Sensor","camera":0,"translation":[0,2,0],
+                 "rotation":[-0.70710678,0,0,0.70710678]},
+                {"name":"Tank","mesh":0}
+            ]
+        }"#;
+        let raw = RawJson::parse(text).unwrap();
+        let scene = GlbJsonChunk::try_from(raw.value()).unwrap();
+        let (node, world) = scene.find_instance("Sensor", true).unwrap();
+        assert_eq!(node.camera, Some(0));
+        assert_eq!(world.point([0.0; 3]), [3.0, 6.0, 5.0]);
+        let forward = world.point([0.0, 0.0, -1.0]);
+        for (x, expected) in forward.into_iter().zip([3.0, 5.0, 5.0]) {
+            assert!((x - expected).abs() < 1e-5);
+        }
+        assert!(scene.find_instance("Tank", false).is_err());
+    }
+
+    struct ShortReader<'a>(&'a [u8], usize);
+
+    impl GlbReader for ShortReader<'_> {
+        fn seek(&mut self, position: u32) -> Result<(), ()> {
+            self.1 = position as usize;
+            Ok(())
+        }
+
+        fn read(&mut self, buffer: &mut [u8]) -> Result<u32, ()> {
+            let bytes = self.0.get(self.1..).ok_or(())?;
+            let n = bytes.len().min(buffer.len()).min(3);
+            buffer[..n].copy_from_slice(&bytes[..n]);
+            self.1 += n;
+            Ok(n as u32)
+        }
+    }
+
+    #[test]
+    fn interleaved_positions_use_referenced_view_and_both_offsets() {
+        let accessors = [GlbJsonAccessor {
+            buffer_view: 1, byte_offset: 4, component_type: ComponentType::F32,
+            count: 33, r#type: AccessorType::VEC3,
+        }];
+        let views = [
+            GlbJsonBufferView { buffer: 0, byte_offset: 0, byte_length: 247538, byte_stride: None },
+            GlbJsonBufferView { buffer: 0, byte_offset: 8, byte_length: 528, byte_stride: Some(16) },
+        ];
+        let data = resolve_accessor(&accessors, &views, 0, AccessorType::VEC3,
+            ComponentType::F32, 12, 536).unwrap();
+        let mut bytes = vec![0u8; 20];
+        for i in 0..33 {
+            for x in [-1.0, i as f32, 2.0, 3.0] {
+                bytes.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        let result = get_vec3_f32_from_reader(&mut ShortReader(&bytes, 0), &data).unwrap();
+        assert_eq!(result.len(), 33);
+        assert_eq!(result[32], [32.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn indices_handle_short_reads_and_truncation() {
+        let data = GlbChunkData {
+            byte_offset: 0, byte_length: 4, byte_stride: 2,
+            accessor_type: AccessorType::SCALAR, component_type: ComponentType::U16,
+        };
+        let mut reader = ShortReader(&[1, 0, 2, 1], 0);
+        assert_eq!(get_scalar_u16_from_reader(&mut reader, &data).unwrap(), vec![1, 258]);
+        let mut truncated = ShortReader(&[1, 0, 2], 0);
+        assert!(matches!(get_scalar_u16_from_reader(&mut truncated, &data),
+            Err(ParseGlbBinPartError::ReadFailed)));
+    }
 }

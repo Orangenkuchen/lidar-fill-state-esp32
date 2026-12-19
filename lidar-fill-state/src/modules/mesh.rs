@@ -134,26 +134,10 @@ pub fn create_lidar_mesh(
     }
 
     // --------------------------------------------------
-    // 3. Calculate grid center
+    // 3. Extend the measured sheet in the sensor's local XY plane.
     // --------------------------------------------------
 
     if border_width > 0.0 {
-        let mut min_x = f32::INFINITY;
-        let mut max_x = f32::NEG_INFINITY;
-        let mut min_y = f32::INFINITY;
-        let mut max_y = f32::NEG_INFINITY;
-
-        for position in &mesh.positions[..mesh.vertex_count] {
-            min_x = min_x.min(position[0]);
-            max_x = max_x.max(position[0]);
-
-            min_y = min_y.min(position[1]);
-            max_y = max_y.max(position[1]);
-        }
-
-        let center_x = (min_x + max_x) * 0.5;
-        let center_y = (min_y + max_y) * 0.5;
-
         // --------------------------------------------------
         // 4. Collect perimeter vertices in TypeScript order
         // --------------------------------------------------
@@ -197,8 +181,12 @@ pub fn create_lidar_mesh(
             let index = perimeter[i];
             let position = mesh.positions[index];
 
-            let dx = position[0] - center_x;
-            let dy = position[1] - center_y;
+            // Use the same angular grid as the measurement. Uneven depths
+            // must not shift the origin or reverse the perimeter order.
+            let col = index % COLS;
+            let row = index / COLS;
+            let dx = libm::tanf(((col as f32 + 0.5) / COLS as f32 - 0.5) * fov_x);
+            let dy = libm::tanf((0.5 - (row as f32 + 0.5) / ROWS as f32) * fov_y);
 
             let length = libm::sqrtf(dx * dx + dy * dy);
 
