@@ -104,6 +104,9 @@ jobs:
               else
                 npm install
               fi
+              
+              echo "=== Install Rust components ==="
+              rustup component add rustfmt clippy
 
               echo "=== Formatting ==="
               cd /workspace/lidar-fill-state
