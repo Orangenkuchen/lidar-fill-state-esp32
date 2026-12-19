@@ -72,10 +72,18 @@ jobs:
             bash -lc '
               set -euo pipefail
 
+              # Load ESP environment if required
+              source /root/export-esp.sh
+
+              # Restore Rust binaries
+              export PATH="/usr/local/cargo/bin:$PATH"
+
               echo "=== Toolchain ==="
+              which rustc
+              which cargo
+              rustc --version
               command -v rustc
               command -v cargo
-              rustc --version
               cargo --version
               node --version
 
