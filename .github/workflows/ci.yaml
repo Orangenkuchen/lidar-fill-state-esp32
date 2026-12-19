@@ -68,6 +68,9 @@ jobs:
               npm --version
               tsc --version
 
+              echo "=== Install Rust components ==="
+              rustup component add rustfmt clippy
+
               echo "=== ESP compiler ==="
 
               ESP_GCC=$(find /usr/local/rustup/toolchains/esp \
@@ -78,8 +81,8 @@ jobs:
 
               if [ -z "$ESP_GCC" ]; then
                 echo "No ESP GCC compiler found!"
-                find /usr/local/rustup/toolchains/esp -type f \
-                  -name "*gcc" -print
+                find /usr/local/rustup/toolchains/esp \
+                  -type f -name "*gcc" -print
                 exit 1
               fi
 
@@ -104,9 +107,6 @@ jobs:
               else
                 npm install
               fi
-              
-              echo "=== Install Rust components ==="
-              rustup component add rustfmt clippy
 
               echo "=== Formatting ==="
               cd /workspace/lidar-fill-state
