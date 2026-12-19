@@ -73,35 +73,34 @@ jobs:
             -v "$GITHUB_WORKSPACE:/workspace" \
             -w /workspace \
             "${{ steps.image.outputs.image }}" \
-            bash -lc '
+            bash -c '
               set -euo pipefail
 
-              # Load ESP environment if required
-              source /root/export-esp.sh
-
-              # Restore Rust binaries
               export PATH="/usr/local/cargo/bin:$PATH"
 
               echo "=== Toolchain ==="
-              which rustc
-              which cargo
               rustc --version
-              command -v rustc
-              command -v cargo
               cargo --version
               node --version
+              tsc --version
+              riscv32-esp-elf-gcc --version
 
               echo "=== Prepare WiFi configuration ==="
               cd /workspace/lidar-fill-state
 
-              cat > wifi.env <<EOF
-              WIFI_SSID=ci-test
-              WIFI_PASSWORD=ci-test-password
-              MDNS_HOSTNAME=ci-test
-              DEVICE_NAME=ci-test
-              EOF
+              printf "%s\n" \
+                "WIFI_SSID=ci-test" \
+                "WIFI_PASSWORD=ci-test-password" \
+                "MDNS_HOSTNAME=ci-test" \
+                "DEVICE_NAME=ci-test" \
+                > wifi.env
+
+              echo "=== Install frontend dependencies ==="
+              cd /workspace/web
+              npm install
 
               echo "=== Formatting ==="
+              cd /workspace/lidar-fill-state
               cargo fmt --all -- --check
 
               echo "=== Clippy ==="
@@ -113,7 +112,7 @@ jobs:
               echo "=== Compile tests ==="
               cargo test --no-run --locked
 
-              echo "=== Done ==="
+              echo "=== CI completed successfully ==="
             '
 
       - name: Upload firmware
