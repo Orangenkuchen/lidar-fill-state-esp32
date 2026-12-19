@@ -89,7 +89,7 @@
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/LidarDataFull"
+                                    "$ref": "#/components/schemas/LidarFillState"
                                 }
                             }
                         }
@@ -398,6 +398,31 @@
                         "items": {
                             "$ref": "#/components/schemas/LidarZone"
                         }
+                    }
+                }
+            },
+            "LidarFillState": {
+                "type": "object",
+                "required": [
+                    "volume_m3",
+                    "distance_to_ceiling_m",
+                    "distance_to_floor_m"
+                ],
+                "properties": {
+                    "volume_m3": {
+                        "type": "number",
+                        "format": "float",
+                        "description": "The volume of the content of the container in m³."
+                    },
+                    "distance_to_ceiling_m": {
+                        "type": "number",
+                        "format": "float",
+                        "description": "The distance from the content in the container to the ceiling."
+                    },
+                    "distance_to_floor_m": {
+                        "type": "number",
+                        "format": "float",
+                        "description": "The distance from the content in the container to the floor."
                     }
                 }
             },
