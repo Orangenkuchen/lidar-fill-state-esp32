@@ -46,7 +46,7 @@ jobs:
             -v "$GITHUB_WORKSPACE:/workspace" \
             -w /workspace \
             "${{ steps.image.outputs.image }}" \
-            bash -c '
+            bash -lc '
               echo "=== PATH ==="
               echo "$PATH"
 
@@ -73,6 +73,8 @@ jobs:
               set -euo pipefail
 
               echo "=== Toolchain ==="
+              command -v rustc
+              command -v cargo
               rustc --version
               cargo --version
               node --version
