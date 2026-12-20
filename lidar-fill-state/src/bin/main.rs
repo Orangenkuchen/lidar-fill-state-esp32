@@ -18,6 +18,7 @@ use edge_nal_embassy::{
     Tcp,
     TcpBuffers,
 };
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use esp_radio::wifi::DisconnectReason;
 use lidar_fill_state::modules::clock::CLOCK;
 use lidar_fill_state::modules::file_manager::FileManager;
@@ -25,12 +26,7 @@ use lidar_fill_state::modules::http_handler::{HttpHandler, LidarJsonResponseBuff
 use lidar_fill_state::modules::led_state_manager::{Activity, LedStateManager, SystemState};
 use lidar_fill_state::modules::little_fs_storage::LittleFsStorage;
 use lidar_fill_state::modules::vl53l8cx_lidar_service::{
-    CheckForNewDataError,
-    InitError,
-    LidarReadingWatch,
-    StartRangingError,
-    StopRangingError,
-    VL53L8CxLidarService,
+    CheckForNewDataError, InitError, LidarReading, LidarReadingWatch, StartRangingError, StopRangingError, VL53L8CxLidarService,
 };
 use log::{debug, error, info, warn, trace};
 use embassy_executor::Spawner;
@@ -188,64 +184,22 @@ async fn main(spawner: Spawner) -> ! {
     esp_println::logger::init_logger(log::LevelFilter::Trace);
 
     info!("Programm starting...");
+
+    debug!("Reducing the brightness of the led...");
     LED_STATE_MANAGER.lock().await.brightness = 0x05;
+    trace!("Brightness reduced.");
 
-    trace!("Configuring the ESP and it's peripherls...");
-    // Use the default configuration, but run the CPU at its maximum clock speed.
-    let config = esp_hal::Config::default()
-        .with_cpu_clock(CpuClock::max());
+    debug!("Setting up the hardware of the esp32 (CPU, GPIOs, ...)...");
+    let peripherals = initialize_esp32_hardware();
+    trace!("Hardware set up.");
 
-    // initializes the ESP32 hardware and gives us access to its peripherals.
-    let peripherals = esp_hal::init(config);
-    let esp_hal::peripherals::Peripherals {
-        GPIO8,
-        GPIO1,
-        WIFI,
-        RMT,
-        TIMG0,
-        FROM_CPU_INTR0,
-        FLASH,
-        ..
-    } = peripherals;
+    debug!("Setting up the heap...");
+    setup_heap();
+    trace!("Heap set up.");
 
-    // This creates a heap. The heap is used by things that require dynamic allocation.
-    // Heap from the main ram (shared with on borad peripherals)
-    esp_alloc::heap_allocator!(
-        size: 100 * 1024
-    );
-    // Heap from the bootloader ram
-    esp_alloc::heap_allocator!(
-        #[esp_hal::ram(reclaimed)]
-        size: 64 * 1024
-    );
-
-    // Start Embassy runtime with the ESP32's Timergroup 0.
-    let timg0 = TimerGroup::new(TIMG0);
-    // Start the Runtime and CPU interrupts
-    esp_rtos::start(timg0.timer0, FROM_CPU_INTR0);
-
-    // Initializes the ESP32-C6's RMT hardware. Use RMT at 80 MHz.
-    let rmt = Rmt::new(
-        RMT,
-        Rate::from_mhz(80),
-    ).unwrap()
-    .into_async();
-
-    // Configuring the RMT transmitter.
-    // The devider of 1 means 80Mhz / 1.
-    // So one RMT tick is 12.5ns.
-    // When no data is transmitted the output should be low.
-    let tx_config = TxChannelConfig::default()
-        .with_clk_divider(1)
-        .with_idle_output_level(Level::Low);
-
-    // Configure RMT channel 0 as a transmitter and route its output to GPIO8.
-    // RGB LED is connected to GPIO8.
-    let channel = rmt
-        .channel0
-        .configure_tx(&tx_config)
-        .unwrap()
-        .with_pin(GPIO8);
+    debug!("Setting up the rmt channel for the led peripheral...");
+    let channel = setup_rmt_channel_for_led(peripherals.RMT, peripherals.GPIO8);
+    debug!("Led set up.");
 
     debug!("Spawning a task for the RGB-LED...");
     // Start the LED-Task
@@ -256,45 +210,15 @@ async fn main(spawner: Spawner) -> ! {
     yield_now().await;
 
     trace!("Setting up the network and wifi components...");
-    let network_components = setup_network(WIFI);
+    let network_components = setup_network(peripherals.WIFI);
     yield_now().await;
 
-    // Reset the sensor's I2C interface and select I2C mode.
-    let mut sensor_i2c_mode = Output::new(
-        GPIO1,
-        Level::High,
-        OutputConfig::default(),
+    let (lidar_service, reading_watch) = setup_lidar_hardware(
+        peripherals.GPIO1,
+        peripherals.GPIO6,
+        peripherals.GPIO7,
+        peripherals.I2C0
     );
-    let delay = Delay::new();
-    delay.delay_millis(1);
-    sensor_i2c_mode.set_low();
-    delay.delay_millis(1);
-
-    let i2c = I2c::new(
-        peripherals.I2C0,
-        esp_hal::i2c::master::Config::default()
-            .with_frequency(esp_hal::time::Rate::from_khz(100)),
-    )
-    .unwrap()
-    .with_sda(peripherals.GPIO6)
-    .with_scl(peripherals.GPIO7);
-
-    let reading_watch = LIDAR_READING.init(Watch::new());
-
-    let mut lidar_service = VL53L8CxLidarService::new(i2c, reading_watch);
-    match lidar_service.init() {
-        Ok(()) => {},
-        Err(err) => {
-            match err {
-                InitError::DeviceInitFailed { status } => {
-                    error!("The initilization of the lidar failed with status {}", status);
-                }
-                InitError::SettingResolutionFailed { status } => {
-                    error!("Error while trying to get the lidar device config (Status: {})", status);
-                }
-            }
-        }
-    };
 
     spawner.spawn(
         sensor_task(lidar_service).expect("failed to spawn sensor task")
@@ -349,14 +273,12 @@ async fn main(spawner: Spawner) -> ! {
         TCP_BUFFERS.init(
             TcpBuffers::new()
         );
-
     let filesystem = FILESYSTEM.init(
-        Mutex::new(init_filesystem(FLASH))
+        Mutex::new(init_filesystem(peripherals.FLASH))
     );
     let json_response_buffer = LIDAR_JSON_RESPONSE.init(
         Mutex::new(heapless::String::new())
     );
-
     let file_manager = FILE_MANAGER.init(
         Mutex::new(FileManager { filesystem: filesystem })
     );
@@ -382,6 +304,87 @@ async fn main(spawner: Spawner) -> ! {
             Duration::from_secs(300)
         ).await;
     }
+}
+// endregion
+
+// region: initialize_esp32_hardware
+/// Initializes the hardware components of the esp32 and retruns the unused hardware
+/// components.
+/// 
+/// # Retruns
+/// Doesn't return all hardware components that are available. You need to add them
+/// to the return if you need more.
+fn initialize_esp32_hardware<'a>() -> RemainingPeripherals<'a> {
+    trace!("Configuring the ESP and it's peripherls...");
+    // Use the default configuration, but run the CPU at its maximum clock speed.
+    let config = esp_hal::Config::default()
+        .with_cpu_clock(CpuClock::max());
+
+    // initializes the ESP32 hardware and gives us access to its peripherals.
+    let peripherals = esp_hal::init(config);
+
+    // Start Embassy runtime with the ESP32's Timergroup 0.
+    let timg0 = TimerGroup::new(peripherals.TIMG0);
+    // Start the Runtime and CPU interrupts
+    esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
+
+    return RemainingPeripherals
+    {
+        RMT: peripherals.RMT,
+        GPIO1: peripherals.GPIO1,
+        GPIO6: peripherals.GPIO6,
+        GPIO7: peripherals.GPIO7,
+        GPIO8: peripherals.GPIO8,
+        WIFI: peripherals.WIFI,
+        I2C0: peripherals.I2C0,
+        FLASH: peripherals.FLASH
+    };
+}
+// endregion
+
+// region: setup_heap
+/// Sets the heap for esp_alloc up
+fn setup_heap() {
+    // This creates a heap. The heap is used by things that require dynamic allocation.
+    // Heap from the main ram (shared with on borad peripherals)
+    esp_alloc::heap_allocator!(
+        size: 100 * 1024
+    );
+    // Heap from the bootloader ram
+    esp_alloc::heap_allocator!(
+        #[esp_hal::ram(reclaimed)]
+        size: 64 * 1024
+    );
+}
+// endregion
+
+// region: setup_rmt_channel_for_led
+/// Sets up the rmt channel for the led of the board that is on GPIO8
+fn setup_rmt_channel_for_led<'a>(rmt: esp_hal::peripherals::RMT<'static>, gpio8: esp_hal::peripherals::GPIO8<'static>) -> Channel<'a, esp_hal::Async, Tx> {
+    // Initializes the ESP32-C6's RMT hardware. Use RMT at 80 MHz.
+    let rmt = Rmt::new(
+        rmt,
+        Rate::from_mhz(80),
+    ).unwrap()
+    .into_async();
+
+    // Configuring the RMT transmitter.
+    // The devider of 1 means 80Mhz / 1.
+    // So one RMT tick is 12.5ns.
+    // When no data is transmitted the output should be low.
+    let tx_config = TxChannelConfig::default()
+        .with_clk_divider(1)
+        .with_idle_output_level(Level::Low);
+
+    // Configure RMT channel 0 as a transmitter and route its output to GPIO8.
+    // RGB LED is connected to GPIO8.
+    let channel = rmt
+        .channel0
+        .configure_tx(&tx_config)
+        .unwrap()
+        .with_pin(gpio8);
+
+    return channel;
 }
 // endregion
 
@@ -458,6 +461,54 @@ fn setup_network<'a>(wifi: WIFI<'static>) -> NetworkComponents<'a> {
         stack: stack,
         wifi_controller: wifi_controller
     }
+}
+// endregion
+
+// region: setup_lidar_hardware
+/// Sets up the lidar hardware
+fn setup_lidar_hardware(
+    gpio1: esp_hal::peripherals::GPIO1<'static>,
+    gpio6: esp_hal::peripherals::GPIO6<'static>,
+    gpio7: esp_hal::peripherals::GPIO7<'static>,
+    i2c0: esp_hal::peripherals::I2C0<'static>) -> (VL53L8CxLidarService, &'static Watch<CriticalSectionRawMutex, LidarReading, 4>){
+    // Reset the sensor's I2C interface and select I2C mode.
+    let mut sensor_i2c_mode = Output::new(
+        gpio1,
+        Level::High,
+        OutputConfig::default(),
+    );
+    let delay = Delay::new();
+    delay.delay_millis(1);
+    sensor_i2c_mode.set_low();
+    delay.delay_millis(1);
+
+    let i2c = I2c::new(
+        i2c0,
+        esp_hal::i2c::master::Config::default()
+            .with_frequency(esp_hal::time::Rate::from_khz(100)),
+    )
+    .unwrap()
+    .with_sda(gpio6)
+    .with_scl(gpio7);
+
+    let reading_watch = LIDAR_READING.init(Watch::new());
+
+    let mut lidar_service = VL53L8CxLidarService::new(i2c, reading_watch);
+    match lidar_service.init() {
+        Ok(()) => {},
+        Err(err) => {
+            match err {
+                InitError::DeviceInitFailed { status } => {
+                    error!("The initilization of the lidar failed with status {}", status);
+                }
+                InitError::SettingResolutionFailed { status } => {
+                    error!("Error while trying to get the lidar device config (Status: {})", status);
+                }
+            }
+        }
+    };
+
+    return (lidar_service, reading_watch);
 }
 // endregion
 
@@ -1210,3 +1261,15 @@ async fn sync_time_from_ntp(
     return get_time(server, &socket, context).await.map_err(|error| NtpError::GetTimeError { error });
 }
 // endregion
+
+#[allow(non_snake_case)]
+struct RemainingPeripherals<'a> {
+    RMT: esp_hal::peripherals::RMT<'a>,
+    GPIO1: esp_hal::peripherals::GPIO1<'a>,
+    GPIO6: esp_hal::peripherals::GPIO6<'a>,
+    GPIO7: esp_hal::peripherals::GPIO7<'a>,
+    GPIO8: esp_hal::peripherals::GPIO8<'a>,
+    WIFI: esp_hal::peripherals::WIFI<'a>,
+    I2C0: esp_hal::peripherals::I2C0<'a>,
+    FLASH: esp_hal::peripherals::FLASH<'a>
+}

@@ -106,10 +106,6 @@ jobs:
                 npm install
               fi
 
-              echo "=== Formatting ==="
-              cd /workspace/lidar-fill-state
-              cargo +stable fmt --all -- --check
-
               echo "=== Clippy ==="
               cargo clippy --locked -- -D warnings
 

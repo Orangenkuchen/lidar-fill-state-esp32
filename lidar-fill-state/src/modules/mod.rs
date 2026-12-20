@@ -8,3 +8,5 @@ pub mod clock;
 pub mod led_state_manager;
 pub mod mesh;
 pub mod mesh_adapter;
+pub mod http_data_handlers;
+pub mod http_settings_handlers;
