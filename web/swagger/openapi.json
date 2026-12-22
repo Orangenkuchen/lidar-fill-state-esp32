@@ -310,6 +310,32 @@
                     }
                 }
             }
+        },
+        "/api/wifi": {
+            "get": {
+                "tags": [
+                    "System"
+                ],
+                "summary": "Gets a list of the visible wifis.",
+                "operationId": "getVisibleWifis",
+                "parameters": [],
+                "responses": {
+                    "200": {
+                        "description": "The wifis was received.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "array",
+                                    "maxItems": 30,
+                                    "items": {
+                                        "$ref": "#/components/schemas/Wifi"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     },
     "components": {
@@ -523,6 +549,56 @@
             "Error": {
                 "type": "string",
                 "description": "Plain-text error response"
+            },
+            "Wifi": {
+                "type": "object",
+                "required": [
+                    "ssid",
+                    "bssid",
+                    "signal_strength",
+                    "channel",
+                    "secondary_channel"
+                ],
+                "properties": {
+                    "ssid": {
+                        "type": "string",
+                        "format": "",
+                        "description": "The SSID of the wifi."
+                    },
+                    "bssid": {
+                        "type": "array",
+                        "description": "The mac adderss of the wifi",
+                        "minItems": 6,
+                        "maxItems": 6,
+                        "items": {
+                            "type": "integer",
+                            "format": "byte",
+                            "description": "A byte."
+                        }
+                    },
+                    "signal_strength": {
+                        "type": "integer",
+                        "format": "int64",
+                        "minimum": 0,
+                        "description": "Free filesystem space in bytes"
+                    },
+                    "channel": {
+                        "type": "integer",
+                        "format": "int64",
+                        "minimum": 0,
+                        "description": "Free filesystem space in bytes"
+                    },
+                    "secondary_channel": {
+                        "type": "integer",
+                        "format": "int64",
+                        "minimum": 0,
+                        "description": "Free filesystem space in bytes"
+                    },
+                    "auth_method": {
+                        "type": "string",
+                        "description": "The authentication method."
+                    }
+                }
             }
         },
         "responses": {

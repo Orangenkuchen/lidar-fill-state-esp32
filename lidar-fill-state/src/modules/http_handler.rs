@@ -26,7 +26,7 @@ use crate::modules::{
         handle_get_api_data,
         handle_get_api_data_full, 
         handle_get_fillstate
-    }, http_led_handlers::handle_put_led_brightness, http_model3d_handlers::{handle_get_model3d, handle_put_model3d}, http_settings_handlers::{handle_api_get_settings, handle_post_settings, handle_put_settings}, http_system_handlers::handle_get_api_storage_info, led_state_manager::LedStateManager, little_fs_storage::LittleFsStorage, vl53l8cx_lidar_service::LidarReadingWatch
+    }, http_led_handlers::handle_put_led_brightness, http_model3d_handlers::{handle_get_model3d, handle_put_model3d}, http_settings_handlers::{handle_api_get_settings, handle_post_settings, handle_put_settings}, http_system_handlers::{hande_get_visible_wifis, handle_get_api_storage_info}, led_state_manager::LedStateManager, little_fs_storage::LittleFsStorage, vl53l8cx_lidar_service::LidarReadingWatch
 };
 
 pub enum WriteFileFromRequestError<E> {
@@ -307,6 +307,7 @@ impl<const ACTIVITY_COUNT: usize> Handler for HttpHandler<ACTIVITY_COUNT> {
                     (Method::Get, "/api/model3d") => handle_get_model3d(self.file_manager, conn).await,
                     (Method::Put, "/api/model3d") => handle_put_model3d(self.file_manager, conn).await,
                     (Method::Put, "/api/led-brightness") => handle_put_led_brightness(self.json_response_buffer, self.led_state_manager, conn).await,
+                    (Method::Get, "/api/wifi") => hande_get_visible_wifis(self.json_response_buffer, conn).await,
                     (Method::Get, "/swagger") => self.serve_static_content(
                         conn,
                         "text/html; charset=utf-8",

@@ -1,5 +1,8 @@
+use alloc::format;
 use edge_http::io::server::Connection;
-use log::{debug, error, info, trace};
+use embassy_time::Timer;
+use esp_radio::wifi::{AuthenticationMethod, WifiError};
+use log::{debug, error, info, trace, warn};
 use embedded_io_async::{Read, Write};
 use esp_println as _;
 use littlefs_rust::{
@@ -9,7 +12,13 @@ use embassy_sync::{
     blocking_mutex::raw::NoopRawMutex, mutex::{Mutex, MutexGuard}
 };
 use core::fmt::Write as CoreFmtWrite;
-use crate::modules::{http_handler::{LidarJsonResponseBuffer, setup_500_code_on_connection}, little_fs_storage::LittleFsStorage};
+use crate::{WIFI_SCAN_REQUEST, WIFI_SCAN_RESULTS, modules::{
+    http_handler::{
+        LidarJsonResponseBuffer,
+        setup_500_code_on_connection
+    }, 
+    little_fs_storage::LittleFsStorage
+}};
 
 /// The size of a storage block
 const STORAGE_BLOCK_SIZE: u32 = 4 * 1_024; // TODO: Mit main.rs const verbinden
@@ -93,6 +102,98 @@ where
 }
 // endregion
 
+// region: handle_get_api_storage_info
+/// Get a liste of the the wifis that are visible
+/// 
+/// ## Return codes
+/// - 200: Returns the list of visible wifis
+pub async fn hande_get_visible_wifis<T, const N: usize>(
+    json_response_buffer: &'static LidarJsonResponseBuffer,
+    conn: &mut Connection<'_, T, N>,
+) -> Result<(), edge_http::io::Error<T::Error>>
+where
+    T: Read + Write,
+{
+    info!("hande_get_visible_wifis > Was called...");
+
+    debug!("hande_get_visible_wifis > Getting the visible wifis...");
+    WIFI_SCAN_REQUEST.signal(());
+
+    // Wait for scan results
+    let mut results = WIFI_SCAN_RESULTS.lock().await;
+
+    // Wait until results are available
+    while results.is_none() {
+        drop(results);
+        Timer::after_millis(50).await;
+        results = WIFI_SCAN_RESULTS.lock().await;
+    }
+
+    let wifis = results.take().unwrap();
+    trace!("hande_get_visible_wifis > Wifis received.");
+
+    debug!("hande_get_visible_wifis > Parsing the json for the response...");
+    let json = nojson::json(|f| {
+        f.array(|f| {
+            for wifi_info in &wifis {
+                f.element(nojson::json(|f| {
+                    f.object(|f| {
+                        f.member("ssid", format!("{:?}", wifi_info.ssid))?;
+                        f.member("bssid", wifi_info.bssid)?;
+                        f.member("signal_strength", wifi_info.signal_strength)?;
+                        f.member("channel", wifi_info.channel)?;
+                        f.member(
+                            "secondary_channel",
+                            format!("{:?}", wifi_info.secondary_channel),
+                        )?;
+                        f.member("auth_method", authenticationmethod_to_str(wifi_info.auth_method))?;
+
+                        Ok(())
+                    })
+                }))?;
+            }
+
+            Ok(())
+        })
+    });
+    trace!("hande_get_visible_wifis > Json parse is complete.");
+
+    debug!("hande_get_visible_wifis > Initialising the response...");
+    match conn.initiate_response(
+        200,
+        Some("OK"),
+        &[
+            ("Content-Type", "application/json"),
+            ("Access-Control-Allow-Origin", "*")
+        ],
+    ).await {
+        Ok(()) => {},
+        Err(error) => {
+            error!("hande_get_visible_wifis > Error while initializing the response: {}", error);
+            return Err(error);
+        }
+    };
+    trace!("hande_get_visible_wifis > Response was initialized.");
+
+    let mut response = json_response_buffer.lock().await;
+    response.clear();
+    write!(response, "{}", json).unwrap();
+
+    debug!("hande_get_visible_wifis > Writing the json to the response...");
+    match conn.write_all(response.as_bytes()).await {
+        Ok(()) => {},
+        Err(error) => {
+            error!("hande_get_visible_wifis > Error while writing the response body: {}", error);
+            return Err(error);
+        }
+    };
+    trace!("hande_get_visible_wifis > Json was written. Request completed.");
+
+    return Ok(())
+}
+// endregion
+
+// region: get_fs_stat
 /// Get the stats for the file system
 fn get_fs_stat(
     fs: MutexGuard<'_, NoopRawMutex, Filesystem<LittleFsStorage<'static>>>
@@ -111,6 +212,83 @@ fn get_fs_stat(
         }
     );
 }
+// endregion
+
+// region: authenticationmethod_to_str
+/// Converts the authenticationMethod to a string
+fn authenticationmethod_to_str(authentication_method: Option<AuthenticationMethod>) -> &'static str {
+    match authentication_method {
+        None => "No_Authentication",
+        Some(value) => match value {
+            AuthenticationMethod::None => "None",
+            AuthenticationMethod::Dpp => "Dpp",
+            AuthenticationMethod::Owe => "Owe",
+            AuthenticationMethod::WapiPersonal => "WapiPersonal",
+            AuthenticationMethod::Wep => "Wep",
+            AuthenticationMethod::Wpa => "Wpa",
+            AuthenticationMethod::Wpa2Enterprise => "Wpa2Enterprise",
+            AuthenticationMethod::Wpa2Personal => "Wpa2Personal",
+            AuthenticationMethod::Wpa2Wpa3Enterprise => "Wpa2Wpa3Enterprise",
+            AuthenticationMethod::Wpa2Wpa3Personal => "Wpa2Wpa3Personal",
+            AuthenticationMethod::Wpa3EntSuiteB192Bit => "Wpa3EntSuiteB192Bit",
+            AuthenticationMethod::Wpa3ExtPsk => "Wpa3ExtPsk",
+            AuthenticationMethod::Wpa3ExtPskMixed => "Wpa3ExtPskMixed",
+            AuthenticationMethod::WpaEnterprise => "WpaEnterprise",
+            AuthenticationMethod::WpaWpa2Personal => "WpaWpa2Personal",
+            _ => "Unknown"
+        }
+    }
+}
+// endregion
+
+// region: setup_500_wifi
+/// Setts the http code 500 on the connection
+/// 
+/// ## Parameters 
+/// - conn: The connection to write the code to
+pub async fn setup_500_wifi<T, const N: usize>(
+    conn: &mut Connection<'_, T, N>,
+    json_response_buffer: &'static LidarJsonResponseBuffer,
+    error: esp_radio::wifi::WifiError
+) -> Result<(), edge_http::io::Error<T::Error>>
+where
+    T: Read + Write,
+{
+    debug!("setup_500_wifi > Was called...");
+
+    warn!("setup_500_wifi > Request unknown error. Returning HTTP 500...");
+    conn.initiate_response(
+        500,
+        Some("Internal Server Error"),
+        &[
+            ("Content-Type", "text/plain; charset=utf-8"),
+            ("Content-Length", "18"),
+            ("Access-Control-Allow-Origin", "*")
+        ],
+    ).await?;
+
+    let error_string = match error {
+        WifiError::InvalidArguments => "InvalidArguments",
+        WifiError::InvalidSsid => "InvalidSsid",
+        WifiError::InvalidPassword => "InvalidPassword",
+        WifiError::NotConnected => "NotConnected",
+        WifiError::Other => "Other",
+        WifiError::OutOfMemory => "OutOfMemory",
+        WifiError::Unsupported => "Unsupported",
+        _ => "Unknown"
+    };
+
+    let mut response = json_response_buffer.lock().await;
+    response.clear();
+    write!(response, "Internal Server Error: {}", error_string).unwrap();
+
+    conn.write_all(response.as_bytes()).await?;
+    trace!("setup_500_wifi > Response was sent.");
+
+    return Ok(());
+}
+// endregion
+
 
 /// Stats from the file system
 pub struct FileSystemStat {

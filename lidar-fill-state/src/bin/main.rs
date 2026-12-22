@@ -20,6 +20,7 @@ use edge_nal_embassy::{
 };
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use esp_radio::wifi::DisconnectReason;
+use lidar_fill_state::{WIFI_SCAN_REQUEST, WIFI_SCAN_RESULTS};
 use lidar_fill_state::modules::clock::CLOCK;
 use lidar_fill_state::modules::file_manager::FileManager;
 use lidar_fill_state::modules::http_handler::{HttpHandler, LidarJsonResponseBuffer};
@@ -545,15 +546,16 @@ async fn led_task(
 // endregion
 
 // region: wifi_task
-/// This Task continously tries to connect connect to the Wifi.
-/// On a disconnect it tries to reconnect.
+/// This task continuously tries to connect to WiFi.
+/// On disconnect it tries to reconnect.
 #[embassy_executor::task]
 async fn wifi_task(
-    mut controller: WifiController<'static>) -> ! {
+    mut controller: WifiController<'static>
+) -> ! {
 
     loop {
+        debug!("Trying to connect to the WiFi network ({})...", WIFI_SSID);
 
-        debug!("Trying to connect the the wifi-network ({})...", WIFI_SSID);
         match controller.connect_async().await {
 
             Ok(connect_info) => {
@@ -578,26 +580,71 @@ async fn wifi_task(
                     _ => "Unknown"
                 };
 
-                // Successfully connected.
-                //
-                // The network stack can now communicate with
-                // the router.
                 info!(
                     "Successfully connected to the Wi-Fi network \
-                     (SSID: {}; Authmode: {}). \
-                     The network stack can now communicate \
-                     with the router.",
+                     (SSID: {}; Authmode: {}).",
                     connect_info.ssid.as_str(),
                     authmodestr
                 );
-                
-                LED_STATE_MANAGER.lock().await.set_system_state(lidar_fill_state::modules::led_state_manager::SystemState::WifiConnected);
+
+                LED_STATE_MANAGER.lock().await.set_system_state(
+                    lidar_fill_state::modules::led_state_manager::SystemState::WifiConnected
+                );
+
+                // IMPORTANT: Stay in this loop while connected.
+                loop {
+                    trace!("Waiting for disconnect or WiFi scan request...");
+
+                    match embassy_futures::select::select(
+                        controller.wait_for_disconnect_async(),
+                        WIFI_SCAN_REQUEST.wait(),
+                    ).await {
+
+                        // WiFi disconnected.
+                        embassy_futures::select::Either::First(_) => {
+                            info!("WiFi disconnected");
+
+                            LED_STATE_MANAGER.lock().await.set_system_state(
+                                lidar_fill_state::modules::led_state_manager::SystemState::WifiLost
+                            );
+
+                            break;
+                        }
+
+                        // Scan requested by HTTP API.
+                        embassy_futures::select::Either::Second(()) => {
+                            info!("Scanning for visible WiFi networks...");
+
+                            match controller.scan_async(&Default::default()).await {
+                                Ok(wifis) => {
+                                    info!("Found {} WiFi networks", wifis.len());
+
+                                    *WIFI_SCAN_RESULTS.lock().await = Some(wifis);
+                                }
+
+                                Err(error) => {
+                                    warn!("WiFi scan failed: {:?}", error);
+                                }
+                            }
+
+                            // Continue waiting.
+                            // Do NOT reconnect here.
+                        }
+                    }
+                }
+
+                // We only get here after an actual disconnect.
+                let retry_timeout_duration = Duration::from_secs(2);
+
+                trace!(
+                    "Waiting {} before reconnecting...",
+                    retry_timeout_duration
+                );
+
+                Timer::after(retry_timeout_duration).await;
             }
 
             Err(connection_error) => {
-                // Connection failed.
-                //
-                // Wait before trying again.
                 let reason = match connection_error {
                     esp_radio::wifi::ConnectionError::Failed(disconnected_info) =>
                         to_string(disconnected_info.reason),
@@ -617,27 +664,20 @@ async fn wifi_task(
 
                     _ => "Unknown"
                 };
-                warn!("Error while conneting to the wifi: {}", reason);
-                LED_STATE_MANAGER.lock().await.set_system_state(lidar_fill_state::modules::led_state_manager::SystemState::WifiLost);
+
+                warn!("Error while connecting to WiFi: {}", reason);
+
+                LED_STATE_MANAGER.lock().await.set_system_state(
+                    lidar_fill_state::modules::led_state_manager::SystemState::WifiLost
+                );
 
                 let wait_duration = Duration::from_secs(5);
-                trace!("Waiting {} before retry...", wait_duration);
-                Timer::after(wait_duration).await;
 
-                continue;
+                trace!("Waiting {} before retry...", wait_duration);
+
+                Timer::after(wait_duration).await;
             }
         }
-
-        trace!("Waiting until wifi-connection disappears to then try to reconnect...");
-        let _ =
-            controller
-                .wait_for_disconnect_async()
-                .await;
-        LED_STATE_MANAGER.lock().await.set_system_state(lidar_fill_state::modules::led_state_manager::SystemState::WifiLost);
-
-        let retry_timeout_duration = Duration::from_secs(2);
-        trace!("Waiting {} before trying to reconnect to wifi...", retry_timeout_duration);
-        Timer::after(retry_timeout_duration).await;
     }
 }
 // endregion
