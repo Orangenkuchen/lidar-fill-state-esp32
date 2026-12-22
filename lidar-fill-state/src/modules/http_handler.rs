@@ -16,7 +16,7 @@ use littlefs_rust::{
     Error, Filesystem
 };
 use embassy_sync::{
-    blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex}, mutex::{Mutex, MutexGuard}
+    blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex}, mutex::{Mutex}
 };
 use embassy_time::{Duration, with_timeout};
 use gzip_bytes::gzip_bytes;
@@ -26,7 +26,7 @@ use crate::modules::{
         handle_get_api_data,
         handle_get_api_data_full, 
         handle_get_fillstate
-    }, http_settings_handlers::{handle_api_get_settings, handle_post_settings, handle_put_settings}, led_state_manager::LedStateManager, little_fs_storage::LittleFsStorage, vl53l8cx_lidar_service::LidarReadingWatch
+    }, http_led_handlers::handle_put_led_brightness, http_model3d_handlers::{handle_get_model3d, handle_put_model3d}, http_settings_handlers::{handle_api_get_settings, handle_post_settings, handle_put_settings}, http_system_handlers::handle_get_api_storage_info, led_state_manager::LedStateManager, little_fs_storage::LittleFsStorage, vl53l8cx_lidar_service::LidarReadingWatch
 };
 
 pub enum WriteFileFromRequestError<E> {
@@ -70,12 +70,6 @@ const HTTP_SETTINGS_SAVE_SUCCESS_HTML: &'static [u8] = gzip_bytes!("../web/setti
 const HTTP_FAV_SVG: &'static [u8] = gzip_bytes!("../FavIcon.svg");
 /// The Webmanifest of the web site
 const HTTP_WEBMANIFEST: &'static [u8] = gzip_bytes!("../web/manifest.webmanifest");
-/// The Path of the 3D-Model in the filesystem
-const GLB_FILE_PATH: &str = "Model.glb";
-/// The size of a storage block
-const STORAGE_BLOCK_SIZE: u32 = 4 * 1_024; // TODO: Mit main.rs const verbinden
-/// The amount of blocks in the storage
-const STORAGE_BLOCK_COUNT: u32 = 528; // TODO: Mit main.rs const verbinden
 /// The size of the http-connection buffer
 pub const HTTP_CONNECTION_BUFFER_SIZE: usize = 1024;
 /// The maximum size of a json response
@@ -99,303 +93,6 @@ pub struct HttpHandler<const ACTIVITY_COUNT: usize> {
 }
 
 impl<const ACTIVITY_COUNT: usize> HttpHandler<ACTIVITY_COUNT> {
-
-    // region: handle_get_model3d
-    /// Get the active 3D-Model file.
-    /// 
-    /// ## Return codes
-    /// - 200: The file was found and returned
-    /// - 404: The file was not found
-    async fn handle_get_model3d<T, const N: usize>(
-        &self,
-        conn: &mut Connection<'_, T, N>,
-    ) -> Result<(), edge_http::io::Error<T::Error>>
-    where
-        T: Read + Write,
-    {
-        info!("handle_get_model3d > Was called...");
-
-        debug!("handle_get_model3d > Waiting for the file system lock...");
-        let filemanager = self.file_manager.lock().await;
-        trace!("handle_get_model3d > File system lock was aquired.");
-
-        debug!("handle_get_model3d > Getting the size of the 3d-model...");
-        let size = match filemanager.get_3dmodel_size::<HTTP_CONNECTION_BUFFER_SIZE>().await {
-            Ok(size) => size,
-            Err(error) => {
-                match error {
-                    Error::NoEntry => {
-                        info!("handle_get_model3d > Model not found in the file system. Returing 404...");
-                        return self.setup_474_element_not_found(conn).await;
-                    }
-                    _ => {
-                        error!("handle_get_model3d > Error while getting the file size: {}", error);
-                        return setup_500_code_on_connection(conn, None).await;
-                    }
-                }
-            }
-        };
-        trace!("handle_get_model3d > File size was received ({}).", size);
-
-        debug!("handle_get_model3d > Checking for \"If-None-Match\" Header...");
-        let mut content_length = heapless::String::<10>::new();
-        write!(content_length, "{}", size).unwrap();
-
-        let etag = match self.answer_client_304_if_not_modified_or_crate_etag(conn, content_length.as_str(), ETagType::Weak).await {
-            Ok(result) => match result {
-                Respond304OrCreateETagResult::Responded304 => return Ok(()),
-                Respond304OrCreateETagResult::CreatedEtag { etag } => etag
-            },
-            Err(error) => {
-                error!("Error while trying to check \"If-Not-Modified\": {}", error);
-                return setup_500_general(conn).await
-            }
-        };
-
-        let mut content_disposition = heapless::String::<64>::new();
-        write!(content_disposition, "attachment; filename=\"{}\"", GLB_FILE_PATH).unwrap();
-
-        debug!("handle_get_model3d > Initialising the response...");
-        match conn.initiate_response(
-            200,
-            Some("OK"),
-            &[
-                ("Content-Type", "model/gltf-binary"),
-                ("Content-Length", content_length.as_str()),
-                ("Content-Disposition", content_disposition.as_str()),
-                ("ETag", etag.as_str()),
-                ("Access-Control-Allow-Origin", "*")
-            ],
-        ).await {
-            Ok(()) => {},
-            Err(error) => {
-                error!("handle_get_model3d > Error while initializing the response: {}", error);
-                return Err(error);
-            }
-        };
-        trace!("handle_get_model3d > Response was initialized.");
-
-        debug!("handle_get_model3d > Loading the 3d-model from the file system...");
-        match filemanager.load_3dmodel::<_, HTTP_CONNECTION_BUFFER_SIZE>(conn).await {
-            Ok(()) => {},
-            Err(error) => {
-                match error {
-                    crate::modules::file_manager::FileManagerError::Fs(error) => {
-                        error!("handle_get_model3d > Error while loading the 3d-model file: {}", error);
-                        return setup_500_code_on_connection(conn, None).await;
-                    },
-                    crate::modules::file_manager::FileManagerError::Generic(error) => {
-                        error!("handle_get_model3d > Error while loading the 3d-model file: {}", error);
-                        return Err(error);
-                    }
-                }
-            }
-        };
-        trace!("handle_get_model3d > 3d-model was loaded. Request completed.");
-
-        return Ok(());
-    }
-    // endregion
-
-    // region: handle_put_model3d
-    /// Sets the active 3D-Model file
-    /// 
-    /// ## Parameters
-    /// - Body: The glb file that should be set
-    /// 
-    /// ## Return codes
-    /// - 204: The file was saved
-    async fn handle_put_model3d<T, const N: usize>(
-        &self,
-        conn: &mut Connection<'_, T, N>,
-    ) -> Result<(), edge_http::io::Error<T::Error>>
-    where
-        T: Read + Write,
-    {
-        info!("handle_put_model3d > Was called...");
-
-        debug!("handle_get_model3d > Waiting for the file system lock...");
-        let filemanager = self.file_manager.lock().await;
-        trace!("handle_get_model3d > File system lock was aquired.");
-
-        debug!("handle_put_model3d > Calling save_3dmodel...");
-        match filemanager.save_3dmodel::<_, HTTP_CONNECTION_BUFFER_SIZE>(conn).await {
-            Ok(()) => {},
-            Err(error) => {
-                match error {
-                    crate::modules::file_manager::FileManagerError::Fs(error) => {
-                        error!("Could not open file {} for writing: {:?}", GLB_FILE_PATH, error);
-                    }
-                    crate::modules::file_manager::FileManagerError::Generic(error) => {
-                        error!("Could not read from the request: {:?}", error);
-                    }
-                }
-
-                return setup_500_code_on_connection(conn, None).await;
-            }
-        };
-        trace!("handle_put_model3d > Completed save_3dmodel.");
-
-        debug!("handle_put_model3d > Initialising the response...");
-        match conn.initiate_response(
-            204,
-            Some("No Content"),
-            &[
-                ("Access-Control-Allow-Origin", "*")
-            ],
-        ).await {
-            Ok(()) => {},
-            Err(error) => {
-                error!("handle_put_model3d > Error while initializing the response: {}", error);
-                return Err(error);
-            }
-        };
-        trace!("handle_put_model3d > Response was initialized. Request completed.");
-
-        return Ok(())
-    }
-    // endregion
-
-    // region: handle_get_api_storage_info
-    /// Get the stats of the storage of the esp32
-    /// 
-    /// ## Return codes
-    /// - 200: Returns the stats of the file system
-    async fn handle_get_api_storage_info<T, const N: usize>(
-        &self,
-        conn: &mut Connection<'_, T, N>,
-    ) -> Result<(), edge_http::io::Error<T::Error>>
-    where
-        T: Read + Write,
-    {
-        info!("handle_get_api_storage_info > Was called...");
-
-        debug!("handle_get_api_storage_info > Waiting for a lock on the file system...");
-        let fs = self.filesystem.lock().await;
-        trace!("handle_get_api_storage_info > Filesystem lock was aquired.");
-
-        debug!("handle_get_api_storage_info > Calling get_fs_stat...");
-        let file_system_stat = match get_fs_stat(fs) {
-            Ok(stat) => stat,
-            Err(error) => {
-                error!("handle_get_api_storage_info > Error while getting the fs stats: {:?}.", error);
-                return setup_500_code_on_connection(conn, None).await;
-            }
-        };
-        trace!("handle_get_api_storage_info > Completed get_fs_stat.");
-
-        debug!("handle_get_api_storage_info > Parsing the json for the response...");
-        let json = nojson::json(|f| {
-            f.object(|f| {
-                f.member("total_bytes", file_system_stat.total_bytes)?;
-                f.member("used_bytes", file_system_stat.used_bytes)?;
-                f.member("free_bytes", file_system_stat.free_bytes)
-            })
-        });
-        trace!("handle_get_api_storage_info > Json parse is complete.");
-
-        debug!("handle_get_api_storage_info > Initialising the response...");
-        match conn.initiate_response(
-            200,
-            Some("OK"),
-            &[
-                ("Content-Type", "application/json"),
-                ("Access-Control-Allow-Origin", "*")
-            ],
-        ).await {
-            Ok(()) => {},
-            Err(error) => {
-                error!("handle_get_api_storage_info > Error while initializing the response: {}", error);
-                return Err(error);
-            }
-        };
-        trace!("handle_get_api_storage_info > Response was initialized.");
-
-        let mut response = self.json_response_buffer.lock().await;
-        response.clear();
-        write!(response, "{}", json).unwrap();
-
-        debug!("handle_get_api_storage_info > Writing the json to the response...");
-        match conn.write_all(response.as_bytes()).await {
-            Ok(()) => {},
-            Err(error) => {
-                error!("handle_get_api_storage_info > Error while writing the response body: {}", error);
-                return Err(error);
-            }
-        };
-        trace!("handle_get_api_storage_info > Json was written. Request completed.");
-
-        return Ok(())
-    }
-    // endregion
-
-    // region: handle_put_led_brightness
-    /// Sets the brightness of the led
-    /// 
-    /// ## Querry-Parameters
-    /// - brightness: The new brightness of the led
-    /// 
-    /// ## Return codes
-    /// - 204: Brightness was set
-    async fn handle_put_led_brightness<T, const N: usize>(
-        &self,
-        conn: &mut Connection<'_, T, N>,
-    ) -> Result<(), edge_http::io::Error<T::Error>>
-    where
-        T: Read + Write,
-    {
-        info!("handle_put_led_brightness > Was called...");
-
-        let headers = conn.headers()?;
-        let path = headers.path;
-
-        let (_route, query) = path.split_once('?').unwrap_or((path, ""));
-
-        let brightness = match get_query_param(query, "brightness") {
-            None => {
-                warn!("handle_put_led_brightness > Query-Parameter \"brightness\" is missing. Returning 400...");
-                return setup_400_code_wrong_content_type(
-                    conn,
-                    self.json_response_buffer,
-                    "",
-                    Some("")
-                ).await;
-            },
-            Some(value) => match value.parse::<u8>() {
-                Err(error) => {
-                    warn!("handle_put_led_brightness > Query-Parameter \"brightness\" couldn't be parsed to u8 ({}). Returning 400...", error);
-                    return setup_400_code_wrong_content_type(
-                        conn,
-                        self.json_response_buffer,
-                        "",
-                        Some("")
-                    ).await;
-                },
-                Ok(value) => value
-            }
-        };
-
-        self.led_state_manager.lock().await.brightness = brightness;
-
-        debug!("handle_put_led_brightness > Initialising the response...");
-        match conn.initiate_response(
-            204,
-            Some("No Content"),
-            &[
-                ("Access-Control-Allow-Origin", "*")
-            ],
-        ).await {
-            Ok(()) => {},
-            Err(error) => {
-                error!("handle_put_led_brightness > Error while initializing the response: {}", error);
-                return Err(error);
-            }
-        };
-        trace!("handle_put_led_brightness > Response was initialized. Request completed.");
-
-        return Ok(())
-    }
-    // endregion
 
     // region: handle_not_found
     /// Returns the error-page, when an unknown path was requested
@@ -462,7 +159,7 @@ impl<const ACTIVITY_COUNT: usize> HttpHandler<ACTIVITY_COUNT> {
         let mut content_length = heapless::String::<10>::new();
         write!(content_length, "{}", content_bytes.len()).unwrap();
 
-        let etag = match self.answer_client_304_if_not_modified_or_crate_etag(conn, content_length.as_str(), ETagType::Weak).await {
+        let etag = match answer_client_304_if_not_modified_or_crate_etag(conn, content_length.as_str(), ETagType::Weak).await {
             Ok(result) => match result {
                 Respond304OrCreateETagResult::Responded304 => return Ok(()),
                 Respond304OrCreateETagResult::CreatedEtag { etag } => etag
@@ -502,107 +199,6 @@ impl<const ACTIVITY_COUNT: usize> HttpHandler<ACTIVITY_COUNT> {
             }
         };
         trace!("serve_static_content > Bytes was written. Request completed.");
-
-        return Ok(());
-    }
-    // endregion
-
-    // region: answer_client_304_if_not_modified_or_crate_etag
-    /// Anwsers the http request with a 304 Not Modified if the etag matches.
-    /// Otherwise it will create the a etag and returns it.
-    /// 
-    /// # Returns
-    /// If true than the etag matched and the client has been delivered a 304
-    /// and the request is done.
-    /// If false continue normally with the http request.
-    async fn answer_client_304_if_not_modified_or_crate_etag<T, const N: usize>(
-        &self,
-        conn: &mut Connection<'_, T, N>,
-        etag_content: &str,
-        etag_type: ETagType
-    ) -> Result<Respond304OrCreateETagResult, edge_http::io::Error<T::Error>> 
-    where
-        T: Read + Write {
-        debug!("try_answer_client_304_if_not_modified > Checking for \"If-None-Match\" Header...");
-        let if_none_match_header: Option<heapless::String<64>> = {
-            let header = match conn.headers() {
-                Err(error) => return Err(error),
-                Ok(header) => header
-            };
-            
-            header.headers.get("If-None-Match").and_then(|value| {
-                let mut owned = heapless::String::new();
-                owned.push_str(value).ok()?;
-                Some(owned)
-            })
-        };
-
-        let mut etag = heapless::String::<10>::new();
-
-        match etag_type {
-            ETagType::Strong => write!(etag, "\"{}\"", etag_content).unwrap(),
-            ETagType::Weak => write!(etag, "W/\"{}\"", etag_content).unwrap()
-        }
-
-        match if_none_match_header {
-            None => Ok(Respond304OrCreateETagResult::CreatedEtag { etag: etag }),
-            Some(value) => {
-                if value.as_str() == etag.as_str()
-                {
-                    debug!("try_answer_client_304_if_not_modified > \"If-None-Match\"-Header matched. Returing 304 Not Modified...");
-                    return match conn.initiate_response(
-                        304,
-                        Some("Not Modified"),
-                        &[
-                            ("Access-Control-Allow-Origin", "*")
-                        ],
-                    ).await {
-                        Ok(()) => Ok(Respond304OrCreateETagResult::Responded304),
-                        Err(error) => {
-                            error!("try_answer_client_304_if_not_modified > Error while initializing the response: {}", error);
-                            return Err(error);
-                        }
-                    };
-                }
-                else
-                {
-                    debug!("try_answer_client_304_if_not_modified > \"If-None-Match\"-Header didn't match. Continuing normally...");
-                    Ok(Respond304OrCreateETagResult::CreatedEtag { etag: etag })
-                }
-            }
-        }
-    }
-    // endregion
-
-    // region: setup_474_element_not_found
-    /// Setts the http code 474 on the connection
-    /// 
-    /// ## Parameters 
-    /// - conn: The connection to write the code to
-    async fn setup_474_element_not_found<T, const N: usize>(
-        &self,
-        conn: &mut Connection<'_, T, N>,
-    ) -> Result<(), edge_http::io::Error<T::Error>>
-    where
-        T: Read + Write,
-    {
-        debug!("setup_474_element_not_found > Was called...");
-
-        debug!("setup_474_element_not_found > Element not found. Initialising 474...");
-        match conn.initiate_response(
-            474,
-            Some("Element Not Found"),
-            &[
-                ("Access-Control-Allow-Origin", "*")
-            ],
-        ).await {
-            Ok(()) => {},
-            Err(error) => {
-                error!("setup_474_element_not_found > Error while initializing the response: {}", error);
-                return Err(error);
-            }
-        };
-        trace!("setup_474_element_not_found > Response was initialized.");
 
         return Ok(());
     }
@@ -708,9 +304,9 @@ impl<const ACTIVITY_COUNT: usize> Handler for HttpHandler<ACTIVITY_COUNT> {
                     ).await,
                     (Method::Get, "/api/settings") => handle_api_get_settings(self.file_manager, conn).await,
                     (Method::Put, "/api/settings") => handle_put_settings(self.filesystem, self.json_response_buffer, conn).await,
-                    (Method::Get, "/api/model3d") => self.handle_get_model3d(conn).await,
-                    (Method::Put, "/api/model3d") => self.handle_put_model3d(conn).await,
-                    (Method::Put, "/api/led-brightness") => self.handle_put_led_brightness(conn).await,
+                    (Method::Get, "/api/model3d") => handle_get_model3d(self.file_manager, conn).await,
+                    (Method::Put, "/api/model3d") => handle_put_model3d(self.file_manager, conn).await,
+                    (Method::Put, "/api/led-brightness") => handle_put_led_brightness(self.json_response_buffer, self.led_state_manager, conn).await,
                     (Method::Get, "/swagger") => self.serve_static_content(
                         conn,
                         "text/html; charset=utf-8",
@@ -749,7 +345,7 @@ impl<const ACTIVITY_COUNT: usize> Handler for HttpHandler<ACTIVITY_COUNT> {
                     (Method::Get, "/api/datafull") => handle_get_api_data_full(self.reading_watch, self.json_response_buffer, conn).await,
                     (Method::Get, "/api/data") => handle_get_api_data(self.reading_watch, self.json_response_buffer,conn).await,
                     (Method::Get, "/api/fill-state") => handle_get_fillstate(self.reading_watch, self.filesystem, self.json_response_buffer,conn).await,
-                    (Method::Get, "/api/file-system-stats") => self.handle_get_api_storage_info(conn).await,
+                    (Method::Get, "/api/file-system-stats") => handle_get_api_storage_info(self.filesystem, self.json_response_buffer, conn).await,
                     _ => self.handle_not_found(conn).await,
                 }
             }
@@ -779,15 +375,81 @@ impl<const ACTIVITY_COUNT: usize> Handler for HttpHandler<ACTIVITY_COUNT> {
     // endregion
 }
 
-enum ETagType {
+pub enum ETagType {
     Weak,
     Strong
 }
 
-enum Respond304OrCreateETagResult {
+pub enum Respond304OrCreateETagResult {
     Responded304,
     CreatedEtag { etag: heapless::String<10>, }
 }
+
+// region: answer_client_304_if_not_modified_or_crate_etag
+/// Anwsers the http request with a 304 Not Modified if the etag matches.
+/// Otherwise it will create the a etag and returns it.
+/// 
+/// # Returns
+/// If true than the etag matched and the client has been delivered a 304
+/// and the request is done.
+/// If false continue normally with the http request.
+pub async fn answer_client_304_if_not_modified_or_crate_etag<T, const N: usize>(
+    conn: &mut Connection<'_, T, N>,
+    etag_content: &str,
+    etag_type: ETagType
+) -> Result<Respond304OrCreateETagResult, edge_http::io::Error<T::Error>> 
+where
+    T: Read + Write {
+    debug!("try_answer_client_304_if_not_modified > Checking for \"If-None-Match\" Header...");
+    let if_none_match_header: Option<heapless::String<64>> = {
+        let header = match conn.headers() {
+            Err(error) => return Err(error),
+            Ok(header) => header
+        };
+        
+        header.headers.get("If-None-Match").and_then(|value| {
+            let mut owned = heapless::String::new();
+            owned.push_str(value).ok()?;
+            Some(owned)
+        })
+    };
+
+    let mut etag = heapless::String::<10>::new();
+
+    match etag_type {
+        ETagType::Strong => write!(etag, "\"{}\"", etag_content).unwrap(),
+        ETagType::Weak => write!(etag, "W/\"{}\"", etag_content).unwrap()
+    }
+
+    match if_none_match_header {
+        None => Ok(Respond304OrCreateETagResult::CreatedEtag { etag: etag }),
+        Some(value) => {
+            if value.as_str() == etag.as_str()
+            {
+                debug!("try_answer_client_304_if_not_modified > \"If-None-Match\"-Header matched. Returing 304 Not Modified...");
+                return match conn.initiate_response(
+                    304,
+                    Some("Not Modified"),
+                    &[
+                        ("Access-Control-Allow-Origin", "*")
+                    ],
+                ).await {
+                    Ok(()) => Ok(Respond304OrCreateETagResult::Responded304),
+                    Err(error) => {
+                        error!("try_answer_client_304_if_not_modified > Error while initializing the response: {}", error);
+                        return Err(error);
+                    }
+                };
+            }
+            else
+            {
+                debug!("try_answer_client_304_if_not_modified > \"If-None-Match\"-Header didn't match. Continuing normally...");
+                Ok(Respond304OrCreateETagResult::CreatedEtag { etag: etag })
+            }
+        }
+    }
+}
+// endregion
 
 // region: setup_400_code_wrong_content_type
 /// Setts the http code 400 on the connection and a description
@@ -1000,6 +662,39 @@ where
 }
 // endregion
 
+// region: setup_474_element_not_found
+/// Setts the http code 474 on the connection
+/// 
+/// ## Parameters 
+/// - conn: The connection to write the code to
+pub async fn setup_474_element_not_found<T, const N: usize>(
+    conn: &mut Connection<'_, T, N>,
+) -> Result<(), edge_http::io::Error<T::Error>>
+where
+    T: Read + Write,
+{
+    debug!("setup_474_element_not_found > Was called...");
+
+    debug!("setup_474_element_not_found > Element not found. Initialising 474...");
+    match conn.initiate_response(
+        474,
+        Some("Element Not Found"),
+        &[
+            ("Access-Control-Allow-Origin", "*")
+        ],
+    ).await {
+        Ok(()) => {},
+        Err(error) => {
+            error!("setup_474_element_not_found > Error while initializing the response: {}", error);
+            return Err(error);
+        }
+    };
+    trace!("setup_474_element_not_found > Response was initialized.");
+
+    return Ok(());
+}
+// endregion
+
 // region: setup_500_general
 /// Setts the http code 500 on the connection
 /// 
@@ -1082,36 +777,7 @@ where
 }
 // endregion
 
-/// Get the stats for the file system
-fn get_fs_stat(
-    fs: MutexGuard<'_, NoopRawMutex, Filesystem<LittleFsStorage<'static>>>
-) -> Result<FileSystemStat, Error> {
-    let total_bytes = STORAGE_BLOCK_SIZE * STORAGE_BLOCK_COUNT;
-    let used_bytes = match fs.fs_size() {
-        Ok(used_blocks) => used_blocks * STORAGE_BLOCK_SIZE,
-        Err(error) => return Err(error)
-    };
-
-    return Ok(
-        FileSystemStat {
-            total_bytes: total_bytes,
-            used_bytes: used_bytes,
-            free_bytes: total_bytes - used_bytes
-        }
-    );
-}
-
-/// Stats from the file system
-struct FileSystemStat {
-    /// The total size of the filesytem
-    pub total_bytes: u32,
-    /// The used bytes of the filesystem
-    pub used_bytes: u32,
-    /// The free bytes on the filesystem
-    pub free_bytes: u32
-}
-
-fn get_query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+pub fn get_query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
     query.split('&').find_map(|parameter| {
         let (key, value) = parameter.split_once('=').unwrap_or((parameter, ""));
 
