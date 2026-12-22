@@ -20,6 +20,7 @@ use edge_nal_embassy::{
 };
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use esp_radio::wifi::DisconnectReason;
+use esp_radio::wifi::scan::{ScanConfig, ScanTypeConfig};
 use lidar_fill_state::{WIFI_SCAN_REQUEST, WIFI_SCAN_RESULTS};
 use lidar_fill_state::modules::clock::CLOCK;
 use lidar_fill_state::modules::file_manager::FileManager;
@@ -615,7 +616,15 @@ async fn wifi_task(
                         embassy_futures::select::Either::Second(()) => {
                             info!("Scanning for visible WiFi networks...");
 
-                            match controller.scan_async(&Default::default()).await {
+                            let scan_config = ScanConfig::default()
+                                .with_max(30)
+                                .with_scan_type(
+                                    ScanTypeConfig::Active {
+                                        min: esp_hal::time::Duration::from_millis(100),
+                                        max: esp_hal::time::Duration::from_millis(300)
+                                    }
+                            );
+                            match controller.scan_async(&scan_config).await {
                                 Ok(wifis) => {
                                     info!("Found {} WiFi networks", wifis.len());
 

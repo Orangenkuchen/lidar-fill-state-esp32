@@ -71,6 +71,8 @@ form {
 
     overflow: hidden;
 
+    flex-shrink: 0;
+
     &.Thin {
         max-width: 400px;
     }
@@ -89,14 +91,14 @@ form {
     input {
         width: 100%;
     }
+}
 
-    &.Border {
-        border-style: solid;
-        border-width: 1px;
-        border-color: var(--form-border-color);
+.Border {
+    border-style: solid;
+    border-width: 1px;
+    border-color: var(--form-border-color);
 
-        padding: 15px;
-    }
+    padding: 15px;
 }
 
 button,
@@ -435,6 +437,28 @@ img.Icon {
             &:active {
                 filter: var(--picture-filter-hover-active);
             }
+        }
+    }
+}
+
+.SettingsContainer {
+    display: flex;
+    flex-direction: row;
+    gap: 10px;
+    flex-wrap: wrap;
+
+    .WifiContainer {
+        width: 100%;
+        max-width: 400px;
+    }
+
+    .WifiInfoTemplate {
+        display: flex;
+        flex-direction: row;
+        gap: 10px;
+
+        .SingalStrength {
+            flex-grow: 1;
         }
     }
 }

@@ -10,6 +10,7 @@
         <link rel="stylesheet" href="/assets/base_style.css">
         <link rel="manifest" href="manifest.webmanifest">
         <meta name="theme-color" content="#00ff16">
+        <script type="module" src="/settings.js"></script>
     </head>
     <body class="NoMargin">
         <div class="MainHeader">
@@ -25,33 +26,49 @@
         </div>
         <div class="MainContent">
             <h1>Einstellungen</h1>
-            <form action="/settings" method="post" class="Thin Border">
-                <label>
-                    <p>Wifi-Name</p>
-                    <div class="InputContainer">
-                        <input name="wifi_name" required type="text" />
+            <div class="SettingsContainer">
+                <form class="Settings" action="/settings" method="post" class="Thin Border">
+                    <label>
+                        <p>Wifi-Name</p>
+                        <div class="InputContainer">
+                            <select name="wifi_name" required></select>
+                        </div>
+                    </label>
+                    <label>
+                        <p>Wifi-Passwort</p>
+                        <div class="InputContainer">
+                            <input name="wifi_password" required type="password" />
+                        </div>
+                    </label>
+                    <label>
+                        <p>Name vom Container-Mesh im 3D-Model</p>
+                        <div class="InputContainer">
+                            <input name="main_mesh_name" required type="text" />
+                        </div>
+                    </label>
+                    <label>
+                        <p>Name von Lidar-Camera im 3D-Model</p>
+                        <div class="InputContainer">
+                            <input name="lidar_camera_name" required type="text" />
+                        </div>
+                    </label>
+                    <input type="submit" value="Speichern" />
+                </form>
+                <div class="WifiContainer Border">
+                    <h2>Sichtbare WLAN's</h2>
+                    <div class="ListContainer">
+                        <template id="wifi-info-template">
+                            <div class="WifiInfoTemplate">
+                                <p>
+                                    <span class="SSID"></span>
+                                    <span>: </span>
+                                </p>
+                                <p class="SingalStrength"></p>
+                            </div>
+                        </template>
                     </div>
-                </label>
-                <label>
-                    <p>Wifi-Passwort</p>
-                    <div class="InputContainer">
-                        <input name="wifi_password" required type="password" />
-                    </div>
-                </label>
-                <label>
-                    <p>Name vom Container-Mesh im 3D-Model</p>
-                    <div class="InputContainer">
-                        <input name="main_mesh_name" required type="text" />
-                    </div>
-                </label>
-                <label>
-                    <p>Name von Lidar-Camera im 3D-Model</p>
-                    <div class="InputContainer">
-                        <input name="lidar_camera_name" required type="text" />
-                    </div>
-                </label>
-                <input type="submit" value="Speichern" />
-            </form>
+                </div>
+            </div>
             <form id="model-upload" class="Thin Border">
                 <label>
                     <p>3D-Model</p>
@@ -68,51 +85,6 @@
             <a href="/api/model3d">
                 <button>Download 3D-Model</button>
             </a>
-            <script>
-                const uploadForm = document.getElementById("model-upload");
-                const fileInput = document.getElementById("model-file");
-                const progress = document.getElementById("model-upload-progress");
-                const submitButton = document.getElementById("model-upload-submit");
-                const status = document.getElementById("status");
-
-                uploadForm.addEventListener("submit", (event) => {
-                    event.preventDefault();
-
-                    const file = fileInput.files[0];
-                    if (!file) return;
-
-                    const request = new XMLHttpRequest();
-                    request.open("PUT", "/api/model3d");
-                    request.setRequestHeader("Content-Type", "model/gltf-binary");
-                    progress.value = 0;
-                    status.textContent = "Upload wird vorbereitet...";
-                    submitButton.disabled = true;
-
-                    request.upload.addEventListener("progress", (uploadEvent) => {
-                        if (!uploadEvent.lengthComputable) return;
-
-                        progress.value = Math.round((uploadEvent.loaded / uploadEvent.total) * 100);
-                        status.textContent = `Upload: ${progress.value}%`;
-                    });
-
-                    request.addEventListener("load", () => {
-                        if (request.status >= 200 && request.status < 300) {
-                            progress.value = 0;
-                            status.textContent = "3D-Model erfolgreich hochgeladen.";
-                        } else {
-                            status.textContent = `Upload fehlgeschlagen (HTTP ${request.status}).`;
-                        }
-                        submitButton.disabled = false;
-                    });
-
-                    request.addEventListener("error", () => {
-                        status.textContent = "Upload fehlgeschlagen. Verbindung prüfen und erneut versuchen.";
-                        submitButton.disabled = false;
-                    });
-
-                    request.send(file);
-                });
-            </script>
         </div>
     </body>
 </html>

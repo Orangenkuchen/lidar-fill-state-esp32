@@ -54,6 +54,10 @@ const HTTP_INDEX_JS: &'static [u8] = gzip_bytes!("../web/dist/index.js");
 const HTTP_INDEX_JS_MAP: &'static [u8] = gzip_bytes!("../web/dist/index.js.map");
 /// The html of the settings page of the webserver
 const HTTP_SETTINGS_HTML: &'static [u8] = gzip_bytes!("../web/settings.html");
+/// The js of the settings page of the webserver
+const HTTP_SETTINGS_JS: &'static [u8] = gzip_bytes!("../web/dist/settings.js");
+/// The map for the js of the settings page of the webserver
+const HTTP_SETTINGS_JS_MAP: &'static [u8] = gzip_bytes!("../web/dist/settings.js.map");
 /// The base css of the web pages of the webserver
 const HTTP_BASE_STYLE_CSS: &'static [u8] = gzip_bytes!("../web/assets/base_style.css");
 /// The base css of the web pages of the webserver
@@ -295,6 +299,16 @@ impl<const ACTIVITY_COUNT: usize> Handler for HttpHandler<ACTIVITY_COUNT> {
                         conn,
                         "text/html; charset=utf-8",
                         HTTP_SETTINGS_HTML
+                    ).await,
+                    (Method::Get, "/settings.js") => self.serve_static_content(
+                        conn,
+                        "application/javascript; charset=utf-8",
+                        HTTP_SETTINGS_JS
+                    ).await,
+                    (Method::Get, "/settings.js.map") => self.serve_static_content(
+                        conn,
+                        "application/json; charset=utf-8",
+                        HTTP_SETTINGS_JS_MAP
                     ).await,
                     (Method::Post, "/settings") => handle_post_settings(self.filesystem, self.json_response_buffer, conn).await,
                     (Method::Get, "/success") => self.serve_static_content(
