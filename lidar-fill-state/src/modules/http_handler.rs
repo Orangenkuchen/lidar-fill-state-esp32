@@ -62,6 +62,8 @@ const HTTP_SETTINGS_JS_MAP: &'static [u8] = gzip_bytes!("../web/dist/settings.js
 const HTTP_BASE_STYLE_CSS: &'static [u8] = gzip_bytes!("../web/assets/base_style.css");
 /// The base css of the web pages of the webserver
 const HTTP_COG_ICON: &'static [u8] = gzip_bytes!("../web/assets/cog_icon.svg");
+/// The Wifi-Icon
+const HTTP_WIFI_ICON: &'static [u8] = gzip_bytes!("../web/assets/wifi_signal.svg");
 /// The Fav-Icon of the website
 const HTTP_FAV_ICON: &'static [u8] = gzip_bytes!("../web/favicon.ico");
 /// The html of the swagger page
@@ -351,6 +353,11 @@ impl<const ACTIVITY_COUNT: usize> Handler for HttpHandler<ACTIVITY_COUNT> {
                         conn,
                         "image/svg+xml",
                         HTTP_FAV_SVG
+                    ).await,
+                    (Method::Get, "/assets/wifi_signal.svg") => self.serve_static_content(
+                        conn,
+                        "image/svg+xml",
+                        HTTP_WIFI_ICON
                     ).await,
                     (Method::Get, "/manifest.webmanifest") => self.serve_static_content(
                         conn,

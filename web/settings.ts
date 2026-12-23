@@ -30,6 +30,29 @@ interface WifiInfo
     auth_method: string
 }
 
+let wifiIconText: Promise<string> | null = null;
+
+class SvgIcon extends HTMLElement {
+  async connectedCallback() {
+    if (wifiIconText == null) {
+        wifiIconText = new Promise(
+            async (success) => {
+                const src = this.getAttribute("src");
+
+                if (src == null) {
+                    return;
+                }
+
+                const response = await fetch(src);
+                success(await response.text());
+            }
+        );
+    }
+
+    this.innerHTML = await wifiIconText;
+  }
+}
+
 /**
  * The Class for the settings.
  */
@@ -205,7 +228,31 @@ class Main
                     const wifiInfoElement = this.wifiInfoTemplate.content.cloneNode(true) as DocumentFragment;
 
                     wifiInfoElement.querySelector(".SSID")!.textContent = wifiInfo.ssid.replaceAll("\"", "");
-                    wifiInfoElement.querySelector(".SingalStrength")!.textContent = wifiInfo.signal_strength.toString();
+                    let svgElement = wifiInfoElement.querySelector(".SingalStrength")!;
+                    
+                    svgElement.classList.remove("Level-1");
+                    svgElement.classList.remove("Level-2");
+                    svgElement.classList.remove("Level-3");
+                    svgElement.classList.remove("Level-4");
+
+                    if (wifiInfo.signal_strength < -80)
+                    {
+                        svgElement.classList.add("Level-1");
+                    }
+                    else if (wifiInfo.signal_strength < -70)
+                    {
+                        svgElement.classList.add("Level-2");
+                    }
+                    else if (wifiInfo.signal_strength < -55)
+                    {
+                        svgElement.classList.add("Level-3");
+                    }
+                    else
+                    {
+                        svgElement.classList.add("Level-4");
+                    }
+
+                    svgElement.setAttribute("title", wifiInfo.signal_strength.toString());
 
                     this.wifiContainer.appendChild(wifiInfoElement);
 
@@ -243,3 +290,4 @@ class Main
 }
 
 (<any>window).mainClass = new Main();
+window.customElements.define("svg-icon", SvgIcon);
