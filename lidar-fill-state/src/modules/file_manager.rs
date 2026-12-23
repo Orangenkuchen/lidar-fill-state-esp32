@@ -124,50 +124,6 @@ impl FileManager {
         return result;
     }
     // endregion
-    
-    // region: load_metadata_from_3dmodel
-    // pub async fn load_metadata_from_3dmodel<const BLOCK_SIZE: usize>(
-    //     &self, 
-    // ) -> Result<u32, littlefs_rust::Error>
-    // {
-    //     info!("load_file > Was called...");
-
-    //     debug!("load_file > Waiting for a lock on the file system...");
-    //     let fs = self.filesystem.lock().await;
-    //     trace!("load_file > Filesystem lock was aquired.");
-
-    //     debug!("load_file > Trying to open the file \"{}\" ...", GLB_FILE_PATH);
-    //     let file = match fs.open(GLB_FILE_PATH, OpenFlags::READ) {
-    //         Ok(file) => file,
-    //         Err(error) => return Err(FileManagerError::Fs(error))
-    //     };
-    //     trace!("load_file > File was successfully opend.");
-
-    //     parse_file_data(file, )
-
-    //     let mut buffer = [0u8; BLOCK_SIZE];
-
-    //     debug!("load_file > Starting to send the file via the http_response...");
-    //     loop {
-    //         let n = match file.read(&mut buffer) {
-    //             Ok(result) => result,
-    //             Err(error) => return Err(FileManagerError::Fs(error))
-    //         };
-
-    //         if n == 0 {
-    //             break;
-    //         }
-
-    //         match writer.write_all(&buffer[..n as usize]).await {
-    //             Ok(()) => {}
-    //             Err(error) => return Err(FileManagerError::Generic(error))
-    //         };
-    //     }
-    //     trace!("load_file > Sending of the file is done. Request completed.");
-
-    //     return Ok(1);
-    // }
-    // endregion
 
     // region: save_file
     /// Saves the bytes from the reader in the fs

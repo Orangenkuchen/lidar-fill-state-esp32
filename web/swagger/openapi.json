@@ -365,6 +365,10 @@
                         "type": "string",
                         "format": "password",
                         "description": "Wi-Fi password"
+                    },
+                    "wifi_auth_type": {
+                        "type": "string",
+                        "description": "The authentication type of the wifi"
                     }
                 },
                 "additionalProperties": false

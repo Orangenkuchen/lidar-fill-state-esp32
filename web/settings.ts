@@ -30,6 +30,14 @@ interface WifiInfo
     auth_method: string
 }
 
+interface Settings {
+    main_mesh_name: string,
+    lidar_camera_name: string,
+    wifi_ssid: string,
+    wifi_password: string
+    wifi_auth_type: string
+}
+
 let wifiIconText: Promise<string> | null = null;
 
 class SvgIcon extends HTMLElement {
@@ -60,6 +68,7 @@ class Main
 {
     // #region fields
     private readonly uploadForm: HTMLFormElement;
+    private readonly modelUploadForm: HTMLFormElement;
     private readonly selectElement: HTMLSelectElement;
     private readonly fileInput: HTMLInputElement;
     private readonly progress: HTMLProgressElement;
@@ -68,6 +77,7 @@ class Main
     private readonly wifiContainer: HTMLDivElement;
     private readonly wifiInfoTemplate: HTMLTemplateElement;
     private readonly wifiInterval: number;
+    private currentSettings: Promise<Settings | null>;
     // #endregion
 
     // #region ctor
@@ -76,10 +86,15 @@ class Main
      */
     public constructor()
     {
-        this.uploadForm = <HTMLFormElement>document.getElementById("model-upload");
+        this.uploadForm = <HTMLFormElement>document.getElementById("settings-form");
         if (this.uploadForm == null)
         {
-            throw new Error("The upload form with the id \"model-upload\" wasn't found.");
+            throw new Error("The upload form with the id \"settings-form\" wasn't found.");
+        }
+        this.modelUploadForm = <HTMLFormElement>document.getElementById("model-upload");
+        if (this.modelUploadForm == null)
+        {
+            throw new Error("The 3d model upload form with the id \"model-upload\" wasn't found.");
         }
         this.selectElement = <HTMLSelectElement>document.querySelector("form.Settings select");
         if (this.selectElement == null)
@@ -123,10 +138,25 @@ class Main
             throw new Error("The template for a wifi info element with the id \"wifi-info-template\" wan't found.");
         }
         
-        this.uploadForm.addEventListener("submit", (event) => { this.HandleOnSumitButtonClicked(event); });
+        this.modelUploadForm.addEventListener("submit", (event) => { this.HandleOnSumitButtonClicked(event); });
 
-        this.HandleOnWifiIntervalElapsed();
-        this.wifiInterval = setInterval(() => this.HandleOnWifiIntervalElapsed(), 5000);
+        this.HandleOnWifiIntervalElapsed(true);
+        this.wifiInterval = setInterval(() => this.HandleOnWifiIntervalElapsed(false), 5000);
+
+        this.uploadForm.onsubmit = (e) => this.HandleOnSettingsFormSubmit(e);
+
+        this.currentSettings = this.GetCurrentSettings();
+        this.currentSettings.then(
+            (settings) => {
+                if (settings == null) {
+                    return;
+                }
+
+                (this.uploadForm.elements.namedItem("wifi_name_and_auth_type")! as HTMLSelectElement).value = settings.wifi_ssid;
+                (this.uploadForm.elements.namedItem("main_mesh_name")! as HTMLSelectElement).value = settings.main_mesh_name;
+                (this.uploadForm.elements.namedItem("lidar_camera_name")! as HTMLSelectElement).value = settings.lidar_camera_name;
+            }
+        );
     }
     // #endregion
 
@@ -137,6 +167,29 @@ class Main
     public Destory()
     {
         clearInterval(this.wifiInterval);
+    }
+    // #endregion
+
+    // #region GetCurrentSettings
+    /**
+     * Get the current active setting on the server.
+     * If there doesn't have settings yet it will return null.
+     * 
+     * @returns Return the settings or null if no settings are set.
+     */
+    private async GetCurrentSettings(): Promise<Settings | null>
+    {
+        let response = await fetch("/api/settings");
+
+        if (response.ok == false)
+        {
+            console.log("Coun't get the current settings (%s). Skipping...", response.statusText);
+            return null;
+        }
+
+        let json = await response.text();
+
+        return JSON.parse(json);
     }
     // #endregion
 
@@ -189,8 +242,10 @@ class Main
     // #region HandleOnWifiIntervalElapsed
     /**
      * Is called when the interval for displaying the wlans is elapsed
+     * 
+     * @param firstRun If this function is run for the first time.
      */
-    private HandleOnWifiIntervalElapsed()
+    private HandleOnWifiIntervalElapsed(firstRun: boolean)
     {
         // Skip getting the new reading if the browser is not visiable
         if (document.hidden) {
@@ -201,7 +256,7 @@ class Main
         request.open("GET", "/api/wifi");
         request.setRequestHeader("Content-Type", "application/json");
 
-        request.addEventListener("load", () => {
+        request.addEventListener("load", async () => {
             if (request.status >= 200 && request.status < 300) {
                 let wifis = <Array<WifiInfo>>JSON.parse(request.responseText);
 
@@ -227,7 +282,9 @@ class Main
                 {
                     const wifiInfoElement = this.wifiInfoTemplate.content.cloneNode(true) as DocumentFragment;
 
-                    wifiInfoElement.querySelector(".SSID")!.textContent = wifiInfo.ssid.replaceAll("\"", "");
+                    wifiInfo.ssid = wifiInfo.ssid.replaceAll('"', "");
+
+                    wifiInfoElement.querySelector(".SSID")!.textContent = wifiInfo.ssid;
                     let svgElement = wifiInfoElement.querySelector(".SingalStrength")!;
                     
                     svgElement.classList.remove("Level-1");
@@ -257,10 +314,11 @@ class Main
                     this.wifiContainer.appendChild(wifiInfoElement);
 
                     let optionsElement: HTMLOptionElement | null = null;
+                    let expected_value = `${wifiInfo.ssid.replaceAll("\"", "")};${wifiInfo.auth_method}`;
                     for (let element of this.selectElement.children)
                     {
                         if (element instanceof HTMLOptionElement &&
-                            element.value == wifiInfo.ssid)
+                            element.value == expected_value)
                         {
                             optionsElement = element;
                             break;
@@ -270,10 +328,15 @@ class Main
                     if (optionsElement == null)
                     {
                         optionsElement = this.selectElement.appendChild(document.createElement("option"));
-                        optionsElement.value = wifiInfo.ssid;
+                        optionsElement.value = expected_value;
                     }
 
-                    optionsElement.innerText = `${wifiInfo.ssid} (${wifiInfo.signal_strength.toString()})`;
+                    optionsElement.innerText = `${wifiInfo.ssid} (${wifiInfo.signal_strength.toString()}dBm)`;
+
+                    if (firstRun && (await this.currentSettings)?.wifi_ssid == wifiInfo.ssid)
+                    {
+                        optionsElement.selected = true;
+                    }
                 }
             } else {
                 this.status.textContent = `Wifi ermitteln fehlgeschlagen (HTTP ${request.status}).`;
@@ -285,6 +348,73 @@ class Main
         });
 
         request.send();
+    }
+    // #endregion
+
+    // #region HandleOnSettingsFormSubmit
+    /**
+     * Is called when the submit button for the setings form is clicked.
+     * Sends the settings to the server.
+     * 
+     * @param event The event
+     */
+    private HandleOnSettingsFormSubmit(event: SubmitEvent)
+    {
+        event.preventDefault();
+
+        const formData = new FormData(this.uploadForm);
+
+        let wifi_name_and_auth_type = formData.get("wifi_name_and_auth_type");
+        let wifi_password = formData.get("wifi_password");
+        let main_mesh_name = formData.get("main_mesh_name");
+        let lidar_camera_name = formData.get("lidar_camera_name");
+
+        let errors = new Array<string>();
+
+        if (wifi_name_and_auth_type == null)
+        {
+            errors.push("Wifi-Name muss ausgefüllt sein.");
+        }
+        if (wifi_password == null)
+        {
+            errors.push("Wifi-Passwort muss ausgefüllt sein.");
+        }
+        if (main_mesh_name == null)
+        {
+            errors.push("Der Name vom Container im 3D-Model muss ausgefüllt sein.");
+        }
+        if (lidar_camera_name == null)
+        {
+            errors.push("Der Name von der Kamera die das Lidar darstellt im 3D-Model muss ausgefüllt sein.");
+        }
+
+        if (errors.length > 0)
+        {
+            this.status.innerText = errors.join("\n");
+            return;
+        }
+
+        let split = wifi_name_and_auth_type!.toString().split(";");
+        let wifi_name = split[0]!;
+        let auth_type = split[1]!;
+
+        let settings: Settings = {
+            wifi_ssid: wifi_name,
+            wifi_auth_type: auth_type,
+            wifi_password: wifi_password!.toString(),
+            main_mesh_name: main_mesh_name!.toString(),
+            lidar_camera_name: lidar_camera_name!.toString()
+        }
+
+        const request = new XMLHttpRequest();
+        request.open("PUT", "/api/settings");
+        request.setRequestHeader("Content-Type", "application/json");
+
+        request.onerror = (_) => {
+            this.status.innerText = `Error while saving the settings: ${request.responseText}`;
+        };
+
+        request.send(JSON.stringify(settings));
     }
     // #endregion
 }

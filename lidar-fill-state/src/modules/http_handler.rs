@@ -318,7 +318,7 @@ impl<const ACTIVITY_COUNT: usize> Handler for HttpHandler<ACTIVITY_COUNT> {
                         "text/html; charset=utf-8",
                         HTTP_SETTINGS_SAVE_SUCCESS_HTML
                     ).await,
-                    (Method::Get, "/api/settings") => handle_api_get_settings(self.file_manager, conn).await,
+                    (Method::Get, "/api/settings") => handle_api_get_settings(self.filesystem, self.json_response_buffer, conn).await,
                     (Method::Put, "/api/settings") => handle_put_settings(self.filesystem, self.json_response_buffer, conn).await,
                     (Method::Get, "/api/model3d") => handle_get_model3d(self.file_manager, conn).await,
                     (Method::Put, "/api/model3d") => handle_put_model3d(self.file_manager, conn).await,

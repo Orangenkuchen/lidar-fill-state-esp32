@@ -20,25 +20,23 @@ use littlefs_rust::{
     Filesystem, 
     OpenFlags
 };
-use nojson::{RawJson, RawJsonValue};
+use nojson::{DisplayJson, RawJson, RawJsonValue};
 use crate::modules::{
-    file_manager::
-        FileManager
-    , html_form::Form, http_handler::{
-        HTTP_CONNECTION_BUFFER_SIZE, 
-        HTTP_JSON_REQUEST_MAX_SIZE, 
-        JsonParseError, 
-        LidarJsonResponseBuffer, 
-        WwwFormParseError, 
-        parse_json_from_reader, 
-        parse_www_form_urlencoded_from_reader, 
-        setup_400_code_body_too_long, 
-        setup_400_code_json_inavalid, 
-        setup_400_code_wrong_content_type, 
-        setup_500_code_on_connection
+    html_form::Form, http_handler::{
+        HTTP_JSON_REQUEST_MAX_SIZE,
+        JsonParseError,
+        LidarJsonResponseBuffer,
+        WwwFormParseError,
+        parse_json_from_reader,
+        parse_www_form_urlencoded_from_reader,
+        setup_400_code_body_too_long,
+        setup_400_code_json_inavalid,
+        setup_400_code_wrong_content_type,
+        setup_500_code_on_connection,
+        setup_500_general
     }, little_fs_storage::LittleFsStorage, 
 };
-use core::fmt::Write as CoreFmtWrite;
+use core::fmt::{Display, Write as CoreFmtWrite};
 use embassy_sync::{
     blocking_mutex::raw::NoopRawMutex,
     mutex::Mutex
@@ -100,10 +98,11 @@ where
 /// - 200: The settings were received
 /// - 404: Settings not found
 pub async fn handle_api_get_settings<T, const N: usize>(
-    file_manager: &'static Mutex<
+    filesystem: &'static Mutex<
         NoopRawMutex,
-        FileManager,
+        Filesystem<LittleFsStorage<'static>>,
     >,
+    json_response_buffer: &'static LidarJsonResponseBuffer,
     conn: &mut Connection<'_, T, N>,
 ) -> Result<(), edge_http::io::Error<T::Error>>
 where
@@ -111,9 +110,16 @@ where
 {
     info!("handle_api_get_settings > Was called...");
 
-    debug!("handle_api_get_settings > Waitung for the file system lock...");
-    let filemanager = file_manager.lock().await;
-    trace!("handle_api_get_settings > File system lock was aquired.");
+    debug!("handle_api_get_settings > Loading the settings from the flash...");
+    let mut settings = match load_settings_from_flash(filesystem).await {
+        Ok(value) => value,
+        Err(error) => return setup_500_general(conn).await
+    };
+    trace!("handle_api_get_settings > Settings loaded.");
+
+    debug!("handle_api_get_settings > Clearing the wifi password because it shouldn't leave the device...");
+    settings.wifi_password = alloc::string::String::new();
+    trace!("handle_api_get_settings > Password cleared.");
 
     let mut content_disposition = heapless::String::<64>::new();
     write!(content_disposition, "attachment; filename=\"{}\"", SETTINGS_JSON_FILE_PATH).unwrap();
@@ -135,25 +141,26 @@ where
         }
     };
     trace!("handle_api_get_settings > Response was initialized.");
-
-    debug!("handle_api_get_settings > Loads the settings from the fs...");
-    match filemanager.load_settings::<_, HTTP_CONNECTION_BUFFER_SIZE>(conn).await {
-        Ok(()) => {},
-        Err(error) => {
-            match error {
-                crate::modules::file_manager::FileManagerError::Fs(error) => {
-                    // TODO: Hier muss 404 extra zurück gegeben
-                    error!("handle_api_get_settings > Error while loading the settings file: {}", error);
-                    return setup_500_code_on_connection(conn, None).await;
-                },
-                crate::modules::file_manager::FileManagerError::Generic(error) => {
-                    error!("handle_api_get_settings > Error while loading the settings file: {}", error);
-                    return Err(error);
-                }
-            }
-        }
+    
+    debug!("handle_api_get_settings > ...");
+    let json = match parse_settings_to_json(settings) {
+        Ok(value) => value,
+        Err(_) => return setup_500_general(conn).await
     };
     trace!("handle_api_get_settings > File was loaded. Request completed.");
+
+    debug!("handle_get_fillstate > Writing the json to the response...");
+    let mut response = json_response_buffer.lock().await;
+    response.clear();
+    write!(response, "{}", json).unwrap();
+    match conn.write_all(response.as_bytes()).await {
+        Ok(()) => {},
+        Err(error) => {
+            error!("handle_get_fillstate > Error while writing the response body: {}", error);
+            return Err(error);
+        }
+    };
+    trace!("handle_get_fillstate > Text was written. Request completed.");
 
     return Ok(());
 }
@@ -307,6 +314,7 @@ where
             f.member("lidar_camera_name", settings.lidar_camera_name.as_str())?;
             f.member("wifi_ssid", settings.wifi_ssid.as_str())?;
             f.member("wifi_password", settings.wifi_password.as_str())?;
+            f.member("wifi_auth_type", settings.wifi_auth_type.as_str())?;
 
             Ok(())
         })
@@ -427,6 +435,7 @@ pub struct Settings {
     pub lidar_camera_name: String,
     pub wifi_ssid: String,
     pub wifi_password: String,
+    pub wifi_auth_type: String
 }
 
 impl<'text, 'raw> TryFrom<RawJsonValue<'text, 'raw>> for Settings {
@@ -449,13 +458,33 @@ fn parse_settings_from_json<'text, 'raw>(
     let lidar_camera_name: &str = value.to_member("lidar_camera_name")?.required()?.try_into()?;
     let wifi_ssid: &str = value.to_member("wifi_ssid")?.required()?.try_into()?;
     let wifi_password: &str = value.to_member("wifi_password")?.required()?.try_into()?;
+    let wifi_auth_type: &str = value.to_member("wifi_auth_type")?.required()?.try_into()?;
 
     Ok(Settings {
         main_mesh_name: main_mesh_name.to_string(),
         lidar_camera_name: lidar_camera_name.to_string(),
         wifi_ssid: wifi_ssid.to_string(),
         wifi_password: wifi_password.to_string(),
+        wifi_auth_type: wifi_auth_type.to_string()
     })
+}
+// endregion
+
+// region: parse_settings_to_json
+/// Parses the settings to json
+fn parse_settings_to_json(
+    settings: Settings,
+) -> Result<impl DisplayJson + Display, core::fmt::Error> {
+    Ok(nojson::json(move |f| {
+        f.object(|f| {
+            f.member("main_mesh_name", &settings.main_mesh_name)?;
+            f.member("lidar_camera_name", &settings.lidar_camera_name)?;
+            f.member("wifi_ssid", &settings.wifi_ssid)?;
+            f.member("wifi_password", &settings.wifi_password)?;
+            f.member("wifi_auth_type", &settings.wifi_auth_type)?;
+            Ok(())
+        })
+    }))
 }
 // endregion
 
@@ -471,6 +500,7 @@ fn parse_settings_from_www_form(
     let mut lidar_camera_name: Option<String> = None;
     let mut wifi_ssid: Option<String> = None;
     let mut wifi_password: Option<String> = None;
+    let mut wifi_auth_type: Option<String> = None;
 
     for (key, value) in form {
         let mut key_string = heapless::String::<64>::new();
@@ -489,6 +519,7 @@ fn parse_settings_from_www_form(
             "lidar_camera_name" => lidar_camera_name = Some(value_string.to_string()),
             "wifi_ssid" => wifi_ssid = Some(value_string.to_string()),
             "wifi_password" => wifi_password = Some(value_string.to_string()),
+            "wifi_auth_type" => wifi_auth_type = Some(value_string.to_string()),
             _ => {}
         }
     }
@@ -498,6 +529,7 @@ fn parse_settings_from_www_form(
         lidar_camera_name: lidar_camera_name.unwrap_or_default(),
         wifi_ssid: wifi_ssid.unwrap_or_default(),
         wifi_password: wifi_password.unwrap_or_default(),
+        wifi_auth_type: wifi_auth_type.unwrap_or_default()
     })
 }
 // endregion
