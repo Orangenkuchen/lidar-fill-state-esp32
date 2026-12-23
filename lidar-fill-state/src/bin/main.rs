@@ -211,6 +211,10 @@ async fn main(spawner: Spawner) -> ! {
     );
     yield_now().await;
 
+    let filesystem = FILESYSTEM.init(
+        Mutex::new(init_filesystem(peripherals.FLASH))
+    );
+
     trace!("Setting up the network and wifi components...");
     let network_components = setup_network(peripherals.WIFI);
     yield_now().await;
@@ -275,9 +279,6 @@ async fn main(spawner: Spawner) -> ! {
         TCP_BUFFERS.init(
             TcpBuffers::new()
         );
-    let filesystem = FILESYSTEM.init(
-        Mutex::new(init_filesystem(peripherals.FLASH))
-    );
     let json_response_buffer = LIDAR_JSON_RESPONSE.init(
         Mutex::new(heapless::String::new())
     );
