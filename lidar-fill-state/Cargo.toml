@@ -81,6 +81,8 @@ libm = "0.2"
 
 mesh_cut = { path = "mesh-cut" }
 
+half = { version = "2", default-features = false }
+
 [profile.dev]
 opt-level = "s"
 

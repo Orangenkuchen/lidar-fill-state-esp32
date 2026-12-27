@@ -13,3 +13,4 @@ pub mod http_settings_handlers;
 pub mod http_led_handlers;
 pub mod http_system_handlers;
 pub mod http_model3d_handlers;
+pub mod http_history_data_handlers;

@@ -833,6 +833,78 @@ pub fn get_query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
+pub fn parse_datetime(value: &str) -> Option<fasttime::OffsetDateTime> {
+    let bytes = value.as_bytes();
+
+    if bytes.len() < 20 {
+        return None;
+    }
+
+    // YYYY-MM-DDTHH:MM:SS
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+
+    let number = |start: usize, end: usize| -> Option<i32> {
+        core::str::from_utf8(&bytes[start..end])
+            .ok()?
+            .parse().ok()
+    };
+
+    let year = number(0, 4)?;
+    let month = number(5, 7)?;
+    let day = number(8, 10)?;
+    let hour = number(11, 13)?;
+    let minute = number(14, 16)?;
+    let second = number(17, 19)?;
+
+    // Parse timezone
+    let offset_seconds = match bytes.get(19)? {
+        b'Z' if bytes.len() == 20 => 0,
+
+        b'+' | b'-' if bytes.len() == 25
+            && bytes[22] == b':' =>
+        {
+            let sign = if bytes[19] == b'+' { 1 } else { -1 };
+
+            let hours = number(20, 22)?;
+            let minutes = number(23, 25)?;
+
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+
+            sign * (hours * 3600 + minutes * 60)
+        }
+
+        _ => return None,
+    };
+
+    let offset = fasttime::UtcOffset::from_seconds(offset_seconds).ok()?;
+
+    Some(fasttime::OffsetDateTime {
+        utc: fasttime::DateTime {
+            date: fasttime::Date {
+                year,
+                month: month as u8,
+                day: day as u8,
+            },
+            time: fasttime::Time {
+                hour: hour as u8,
+                minute: minute as u8,
+                second: second as u8,
+                nanosecond: 0,
+            },
+        },
+        offset,
+    })
+}
+
 #[derive(Debug)]
 pub enum JsonParseError {
     BodyTooLong,
