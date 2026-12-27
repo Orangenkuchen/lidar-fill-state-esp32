@@ -179,6 +179,46 @@
                 }
             }
         },
+        "/api/system-mode": {
+            "get": {
+                "tags": [
+                    "System"
+                ],
+                "summary": "Get the current mode of the system",
+                "operationId": "getSystemMode",
+                "responses": {
+                    "200": {
+                        "description": "Returns the system mode",
+                        "content": {
+                            "text/plain": {
+                                "schema": {
+                                    "type": "string",
+                                    "enum": [
+                                        "Normal",
+                                        "AccessPointMode"
+                                    ]
+                                },
+                                "example": "AccessPointMode"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/api/restart-system": {
+            "get": {
+                "tags": [
+                    "System"
+                ],
+                "summary": "Restarts the system",
+                "operationId": "putRestartSystem",
+                "responses": {
+                    "204": {
+                        "description": "The System will restart shortly"
+                    }
+                }
+            }
+        },
         "/api/model3d": {
             "get": {
                 "tags": [

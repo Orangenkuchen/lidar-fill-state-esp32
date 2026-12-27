@@ -113,7 +113,7 @@ where
     debug!("handle_api_get_settings > Loading the settings from the flash...");
     let mut settings = match load_settings_from_flash(filesystem).await {
         Ok(value) => value,
-        Err(error) => return setup_500_general(conn).await
+        Err(_error) => return setup_500_general(conn).await
     };
     trace!("handle_api_get_settings > Settings loaded.");
 

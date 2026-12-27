@@ -38,6 +38,20 @@ interface Settings {
     wifi_auth_type: string
 }
 
+/**
+ * The mode of the system
+ */
+enum SystemMode {
+    /**
+     * The system is in the normal mode (connected to a wifi)
+     */
+    Normal,
+    /**
+     * The system is in access point mode (has opened a acess point mode)
+     */
+    AccessPointMode
+}
+
 let wifiIconText: Promise<string> | null = null;
 
 class SvgIcon extends HTMLElement {
@@ -77,6 +91,8 @@ class Main
     private readonly wifiContainer: HTMLDivElement;
     private readonly wifiInfoTemplate: HTMLTemplateElement;
     private readonly wifiInterval: number;
+    private readonly restartButton: HTMLButtonElement;
+    private readonly currentSysteMode: Promise<SystemMode | null>;
     private currentSettings: Promise<Settings | null>;
     // #endregion
 
@@ -137,6 +153,12 @@ class Main
         {
             throw new Error("The template for a wifi info element with the id \"wifi-info-template\" wan't found.");
         }
+
+        this.restartButton = <HTMLButtonElement>document.getElementById("restart-system-button");
+        if (this.restartButton == null)
+        {
+            throw new Error("The restart button with the id \"restart-system-button\" wan't found.");
+        }
         
         this.modelUploadForm.addEventListener("submit", (event) => { this.HandleOnSumitButtonClicked(event); });
 
@@ -145,6 +167,7 @@ class Main
 
         this.uploadForm.onsubmit = (e) => this.HandleOnSettingsFormSubmit(e);
 
+        this.currentSysteMode = this.GetCurrentSystemMode();
         this.currentSettings = this.GetCurrentSettings();
         this.currentSettings.then(
             (settings) => {
@@ -157,6 +180,7 @@ class Main
                 (this.uploadForm.elements.namedItem("lidar_camera_name")! as HTMLSelectElement).value = settings.lidar_camera_name;
             }
         );
+        this.restartButton.onclick = (e) => this.HandleOnRestartButtonClicked(e);
     }
     // #endregion
 
@@ -190,6 +214,39 @@ class Main
         let json = await response.text();
 
         return JSON.parse(json);
+    }
+    // #endregion
+
+    // #region GetCurrentSystemMode
+    /**
+     * Gets the current system mode
+     * 
+     * @returns Return the system mode
+     */
+    private async GetCurrentSystemMode(): Promise<SystemMode | null>
+    {
+        let response = await fetch("/api/system-mode");
+
+        if (response.ok == false)
+        {
+            console.log("Coun't get the current settings (%s). Skipping...", response.statusText);
+            return null;
+        }
+
+        let bodyText = <"Normal" | "AccessPointMode">(await response.text());
+
+        if (bodyText == "Normal")
+        {
+            return SystemMode.Normal;
+        }
+        else if (bodyText == "AccessPointMode")
+        {
+            return SystemMode.AccessPointMode;
+        }
+        else
+        {
+            throw new Error("Unknown System mode received: \"%s\".", bodyText);
+        }
     }
     // #endregion
 
@@ -358,7 +415,7 @@ class Main
      * 
      * @param event The event
      */
-    private HandleOnSettingsFormSubmit(event: SubmitEvent)
+    private async HandleOnSettingsFormSubmit(event: SubmitEvent): Promise<void>
     {
         event.preventDefault();
 
@@ -406,15 +463,66 @@ class Main
             lidar_camera_name: lidar_camera_name!.toString()
         }
 
+        try {
+            const response = await fetch("/api/settings", {
+                method: "PUT",
+                headers: {
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify(settings)
+            });
+
+            if (!response.ok) {
+                const errorMessage = await response.text();
+
+                this.status.innerText =
+                    `Error while saving the settings: ${errorMessage}`;
+                return;
+            }
+
+            this.status.innerText = "Settings saved successfully.";
+
+            if ((await this.currentSysteMode) == SystemMode.AccessPointMode)
+            {
+                alert("Die Wlan-Konfiguration wurde gespeichert. Sie müssen das System mit dem Button neu starten damit die Konfiguration aktiv wird.");
+            }
+            else
+            {
+                alert("Die Wlan-Konfiguration wurde gespeichert wird aber erst nach dem neustart aktiv. Sie können das System neustarten mit Button \"System neustarten\".");
+            }
+        }
+        catch (error) {
+            this.status.innerText =
+                `Error while saving the settings: ${error}`;
+        }
+    }
+    // #endregion
+
+    // #region HandleOnRestartButtonClicked
+    /**
+     * Is called when the system restart button is clicked.
+     * The user is then asked to confirm it. If the user does
+     * the command to restart the system will be send
+     * 
+     * @param event The event
+     */
+    private HandleOnRestartButtonClicked(event: PointerEvent)
+    {
+        event.preventDefault();
+
+        if (confirm("Das Gerät neu starten?") == false)
+        {
+            return;
+        }
+
         const request = new XMLHttpRequest();
-        request.open("PUT", "/api/settings");
-        request.setRequestHeader("Content-Type", "application/json");
+        request.open("PUT", "/api/restart-system");
 
         request.onerror = (_) => {
-            this.status.innerText = `Error while saving the settings: ${request.responseText}`;
+            this.status.innerText = `Error while sending the restart request: ${request.responseText}`;
         };
 
-        request.send(JSON.stringify(settings));
+        request.send();
     }
     // #endregion
 }

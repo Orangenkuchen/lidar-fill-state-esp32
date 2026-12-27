@@ -36,6 +36,7 @@ embassy-net = { version = "0.9.1", features = [
   "proto-ipv4",
   "multicast",
 ] }
+edge-dhcp = "0.8.1"
 
 embedded-io = "0.7.1"
 embedded-io-async = "0.7.0"

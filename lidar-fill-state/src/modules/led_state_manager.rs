@@ -18,7 +18,8 @@ pub enum SystemState {
     WifiLost,
     WifiUnreachable,
     IpReceived,
-    Panic
+    Panic,
+    AccessPointMode
 }
     
 impl core::fmt::Display for SystemState {
@@ -30,7 +31,8 @@ impl core::fmt::Display for SystemState {
             SystemState::WifiLost => write!(f, "WifiLost"),
             SystemState::WifiUnreachable => write!(f, "WifiUnreachable"),
             SystemState::IpReceived => write!(f, "IpReceived"),
-            SystemState::Panic => write!(f, "Panic")
+            SystemState::Panic => write!(f, "Panic"),
+            SystemState::AccessPointMode => write!(f, "AccessPointMode")
         }
     }
 }
@@ -40,6 +42,7 @@ pub enum Activity {
     WebRequest,
     IoOperation,
     FlashWrite,
+    BootButtonPressed
 }
 
 impl core::fmt::Display for Activity {
@@ -47,7 +50,8 @@ impl core::fmt::Display for Activity {
         match self {
             Activity::WebRequest => write!(f, "WebRequest"),
             Activity::IoOperation => write!(f, "IoOperation"),
-            Activity::FlashWrite => write!(f, "FlashWrite")
+            Activity::FlashWrite => write!(f, "FlashWrite"),
+            Activity::BootButtonPressed => write!(f, "BootButtonPressed")
         }
     }
 }
@@ -158,6 +162,11 @@ impl<const ACTIVITY_COUNT: usize> LedStateManager<ACTIVITY_COUNT> {
                 RgbColor { r: 0x80, g: 0x00, b: 0xFF },
                 degrees
             ),
+            SystemState::AccessPointMode => self.sine_transition_between_colors(
+                RgbColor { r: 0x00, g: 0xF3, b: 0xFF },
+                RgbColor { r: 0x00, g: 0xA3, b: 0xA0 },
+                degrees
+            ),
             SystemState::IpReceived => {
                 let activity_and_color= self.get_current_activity_collor(timestamp);
                 dominant_activity = activity_and_color.dominant_activity;
@@ -241,6 +250,27 @@ impl<const ACTIVITY_COUNT: usize> LedStateManager<ACTIVITY_COUNT> {
                 let color = self.sine_transition_between_colors(
                     RgbColor { r: 0x00, g: 0xFF, b: 0x00 },
                     RgbColor { r: 0xFF, g: 0x00, b: 0xFF },
+                    degrees
+                );
+
+                return ActivityAndColor { color: color, dominant_activity: Some(Activity::WebRequest) }
+            }
+        };
+
+        match index_of_element(&states, &Some(Activity::BootButtonPressed)) {
+            None => (),
+            Some(index) => {
+                let timstamp_ms = match self.activities.get(index).unwrap().timestamp {
+                    Some(value) => value.as_millis(),
+                    None => 0
+                };
+
+                let elapsed_ms = current_timestmap.as_millis() - timstamp_ms;
+                let degrees: f64 = elapsed_ms as f64 % COLOR_TRANSITION_DURATION_MS as f64 / COLOR_TRANSITION_DURATION_MS as f64 * 360 as f64;
+
+                let color = self.sine_transition_between_colors(
+                    RgbColor { r: 0xFF, g: 0xFF, b: 0xFF },
+                    RgbColor { r: 0x00, g: 0x00, b: 0x00 },
                     degrees
                 );
 

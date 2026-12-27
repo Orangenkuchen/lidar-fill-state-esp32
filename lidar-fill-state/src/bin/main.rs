@@ -20,7 +20,10 @@ use edge_nal_embassy::{
 };
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use esp_radio::wifi::DisconnectReason;
+use esp_radio::wifi::ap::AccessPointConfig;
 use esp_radio::wifi::scan::{ScanConfig, ScanTypeConfig};
+use heapless::String;
+use lidar_fill_state::modules::http_settings_handlers::load_settings_from_flash;
 use lidar_fill_state::{WIFI_SCAN_REQUEST, WIFI_SCAN_RESULTS};
 use lidar_fill_state::modules::clock::CLOCK;
 use lidar_fill_state::modules::file_manager::FileManager;
@@ -100,6 +103,7 @@ use sntpc::{get_time, NtpContext};
 use sntpc_net_embassy::UdpSocketWrapper;
 use sntpc_time_embassy::EmbassyTimestampGenerator;
 use embassy_futures::yield_now;
+use esp_hal::ram;
 
 /// The size of a storage block
 const STORAGE_BLOCK_SIZE: u32 = 4 * 1_024;
@@ -109,10 +113,9 @@ const STORAGE_BLOCK_COUNT: u32 = 528;
 const STORAGE_PARTITION_START_INDEX: &str = env!("STORAGE_PARTITION_START_INDEX");
 /// The size of the cache for the file system
 const FILE_SYSTEM_CACHE_SIZE: u32 = 4 * 1_024;
-/// The ssid of the wlan to connect to
-const WIFI_SSID: &str = env!("WIFI_SSID");
-/// The wifi password to use
-const WIFI_PASSWORD: &str = env!("WIFI_PASSWORD");
+/// When this values is set at WIFI_BOOT_MODE the system
+/// will go into access point mode when starting
+const FORCE_AP_MAGIC: u32 = 0xCAFE_BEEF;
 
 const STACK_SOCKETS: usize = 16;
 
@@ -140,6 +143,12 @@ const DEVICE_NAME: &str = match option_env!("DEVICE_NAME") {
 const MDNS_TTL_SECONDS: u32 = 60;
 const MDNS_BUFFER_SIZE: usize = 512;
 
+// The amount of milliseconds the boot button (GIPO9) has to be
+// held down for the system to reboot into access point mode
+const BOOT_HOLD_DURATION_MS: u64 = 5_000;
+// The timespan between checking if the boot button is held down.
+const BUTTON_POLL_INTERVAL_MS: u64 = 50;
+
 // One UDP socket for mDNS. The stack has capacity for 13 sockets.
 static MDNS_UDP_BUFFERS: StaticCell<UdpBuffers<1, 512, 512>> =
     StaticCell::new();
@@ -163,6 +172,12 @@ static LIDAR_JSON_RESPONSE: StaticCell<LidarJsonResponseBuffer> = StaticCell::ne
 static ACTIVITY_COUNT: usize = 10;
 static LED_STATE_MANAGER: Mutex<RawMutex, LedStateManager<ACTIVITY_COUNT>> =
     Mutex::new(LedStateManager::new());
+
+/// Persistant Ram flag, that determans if the system should start
+/// into the access point mode (instead of connecting to a wifi).
+/// Must have the value of FORCE_AP_MAGIC to be consitered true.
+#[ram(unstable(rtc_fast, persistent))]
+static mut WIFI_BOOT_MODE: u32 = 0;
 
 // region: panic
 /// Will be called when the esp32 encounters a panic
@@ -215,8 +230,32 @@ async fn main(spawner: Spawner) -> ! {
         Mutex::new(init_filesystem(peripherals.FLASH))
     );
 
+    let boot_button = esp_hal::gpio::Input::new(
+        peripherals.GPIO9,
+        esp_hal::gpio::InputConfig::default().with_pull(esp_hal::gpio::Pull::Up),
+    );
+
+    spawner.spawn(
+        boot_button_watch_task(
+            boot_button,
+            &LED_STATE_MANAGER
+        )
+        .expect("failed to spawn boot button watch task")
+    );
+
+    let wifi_credentials: Option<WifiCredentials>;
+    if get_boot_to_access_point_flag_value() {
+        info!("The boot flag for the access point mode is set. Skipping the getting of the settings to forece the acess point mode...");
+        wifi_credentials = None;
+        set_boot_to_access_point_flag_value(false);
+    }
+    else {
+        trace!("Getting the wifi credentials from the file system...");
+        wifi_credentials = get_wifi_settings_from_filesystem(filesystem).await;
+    }
+
     trace!("Setting up the network and wifi components...");
-    let network_components = setup_network(peripherals.WIFI);
+    let network_components = setup_network(peripherals.WIFI, wifi_credentials);
     yield_now().await;
 
     let (lidar_service, reading_watch) = setup_lidar_hardware(
@@ -243,9 +282,22 @@ async fn main(spawner: Spawner) -> ! {
     );
     yield_now().await;
 
+    if network_components.in_access_mode {
+        debug!("Spawning dhcp server task because the system is in access point mode...");
+        spawner.spawn(
+            dhcp_server_task(
+                network_components.stack,
+                Ipv4Addr::new(192, 168, 4, 1),
+            )
+            .expect("failed to spawn DHCP server")
+    );
+
+    info!("DHCP server started");
+}
+
     debug!("Spawning a task for wifi managment...");
     spawner.spawn(
-        wifi_task(network_components.wifi_controller)
+        wifi_task(network_components.in_access_mode, network_components.wifi_controller)
             .expect("failed to spawn Wi-Fi task")
     );
     yield_now().await;
@@ -294,7 +346,8 @@ async fn main(spawner: Spawner) -> ! {
             file_manager,
             reading_watch,
             json_response_buffer,
-            &LED_STATE_MANAGER
+            &LED_STATE_MANAGER,
+            network_components.in_access_mode
         )
         .expect("failed to spawn web server task")
     );
@@ -338,6 +391,7 @@ fn initialize_esp32_hardware<'a>() -> RemainingPeripherals<'a> {
         GPIO6: peripherals.GPIO6,
         GPIO7: peripherals.GPIO7,
         GPIO8: peripherals.GPIO8,
+        GPIO9: peripherals.GPIO9,
         WIFI: peripherals.WIFI,
         I2C0: peripherals.I2C0,
         FLASH: peripherals.FLASH
@@ -393,19 +447,49 @@ fn setup_rmt_channel_for_led<'a>(rmt: esp_hal::peripherals::RMT<'static>, gpio8:
 
 // region: setup_network
 /// Sets the wifi and network-stack up and returns it
-fn setup_network<'a>(wifi: WIFI<'static>) -> NetworkComponents<'a> {
-    // Configure the ESP32 as a Wi-Fi station.
-    //
-    // Station = the ESP32 connects to your existing router.
-    let station_config = StationConfig::default()
-    .with_ssid(WIFI_SSID.try_into().unwrap())
-    .with_authentication(
-        AuthenticationMethodConfig::Wpa2Personal(
-            WIFI_PASSWORD.try_into().unwrap(),
-        ),
-    );
+fn setup_network<'a, 'b>(
+    wifi: WIFI<'static>,
+    wifi_credentials: Option<WifiCredentials>) -> NetworkComponents<'a> {
+    let in_access_mode: bool;
 
-    let wifi_config = WifiConfig::Station(station_config);
+    let wifi_config  = match wifi_credentials {
+        None => {
+            let access_point_name = "LiDAR-ESP32";
+            let access_point_password = "12345678";
+            in_access_mode = true;
+
+            info!("Wifi config not found. Starting a access point \"{}\" with password \"{}\".", access_point_name, access_point_password);
+            let ap_config = AccessPointConfig::default()
+                .with_ssid(access_point_name.try_into().unwrap())
+                .with_authentication(
+                    AuthenticationMethodConfig::Wpa2Personal(
+                        access_point_password.try_into().unwrap()
+                    )
+                )
+                .with_channel(6)
+                .with_max_connections(4);
+
+            // Hybrid mode of Access Point and Wlan client is needed because otherwise the api end point
+            // for scan for available wifis won't work in access point mode.
+            WifiConfig::AccessPointStation(
+                StationConfig::default(),
+                ap_config,
+            )
+        },
+        Some(value) => {
+            info!("Wifi config found. Connecting to wifi \"{}\".", value.ssid);
+            in_access_mode = false;
+
+            // Configure the ESP32 as a Wi-Fi station.
+            //
+            // Station = the ESP32 connects to your existing router.
+            let station_config = StationConfig::default()
+                .with_ssid(value.ssid.as_str().try_into().unwrap())
+                .with_authentication(value.authentication);
+
+            WifiConfig::Station(station_config)
+        }
+    };
 
     // Create Wi-Fi controller.
     let mut wifi_controller =
@@ -417,19 +501,30 @@ fn setup_network<'a>(wifi: WIFI<'static>) -> NetworkComponents<'a> {
 
     wifi_controller.set_config(&wifi_config).unwrap();
 
-    // Create the station network interface.
-    let wifi_interface =
-        Interface::station();
 
+    let (wifi_interface, net_config) = if in_access_mode {
+        let ip = Ipv4Addr::new(192, 168, 4, 1);
+        (
+            Interface::access_point(),
+            NetConfig::ipv4_static(embassy_net::StaticConfigV4 {
+                address: embassy_net::Ipv4Cidr::new(ip, 24),
+                gateway: Some(ip),
+                dns_servers: Default::default(),
+            }),
+        )
+    } else {
+        debug!("Using the hostname {} when asking for an IPv4 address using dhcp.", DEVICE_NAME);
+        let mut dhcp_config = embassy_net::DhcpConfig::default();
 
+        dhcp_config.hostname = Some(
+            heapless::String::try_from(DEVICE_NAME).unwrap()
+        );
 
-    debug!("Using the hostname {} when asking for an IPv4 address using dhcp.", DEVICE_NAME);
-    let mut dhcp_config = embassy_net::DhcpConfig::default();
-    dhcp_config.hostname = Some(
-        heapless::String::try_from(DEVICE_NAME).unwrap()
-    );
-
-    let net_config = NetConfig::dhcpv4(dhcp_config);
+        (
+            Interface::station(),
+            NetConfig::dhcpv4(dhcp_config),
+        )
+    };
 
     // Create a random seed for the network stack.
     let rng = Rng::new();
@@ -462,10 +557,39 @@ fn setup_network<'a>(wifi: WIFI<'static>) -> NetworkComponents<'a> {
     NetworkComponents {
         runner: runner,
         stack: stack,
-        wifi_controller: wifi_controller
+        wifi_controller: wifi_controller,
+        in_access_mode: in_access_mode
     }
 }
 // endregion
+
+async fn get_wifi_settings_from_filesystem<'a>(
+    filesystem: &'static Mutex<
+        NoopRawMutex,
+        Filesystem<LittleFsStorage<'static>>,
+    >) -> Option<WifiCredentials> {
+    let settings = match load_settings_from_flash(filesystem).await {
+        Err(_error) => return None,
+        Ok(value) => value
+    };
+
+    let authentication_config: AuthenticationMethodConfig = match settings.wifi_auth_type.as_str() {
+        "None" => AuthenticationMethodConfig::Open,
+        "Wep" => AuthenticationMethodConfig::Wep(settings.wifi_password.try_into().unwrap()),
+        "Wpa" => AuthenticationMethodConfig::Wpa(settings.wifi_password.try_into().unwrap()),
+        "Wpa2Personal" => AuthenticationMethodConfig::Wpa2Personal(settings.wifi_password.try_into().unwrap()),
+        "WpaWpa2Personal" => AuthenticationMethodConfig::WpaWpa2Personal(settings.wifi_password.try_into().unwrap()),
+        other => {
+            log::warn!("Unsupported WiFi authentication: {}. Returning none.", other);
+            return None;
+        }
+    };
+
+    return Some(WifiCredentials {
+        ssid: settings.wifi_ssid.as_str().try_into().unwrap(),
+        authentication: authentication_config
+    });
+}
 
 // region: setup_lidar_hardware
 /// Sets up the lidar hardware
@@ -515,6 +639,29 @@ fn setup_lidar_hardware(
 }
 // endregion
 
+// region: get_boot_to_access_point_flag_value
+/// Gets the value of the boot flag that tells the system to
+/// force the start into the access point mode.
+fn get_boot_to_access_point_flag_value() -> bool {
+    unsafe {
+        return WIFI_BOOT_MODE == FORCE_AP_MAGIC;
+    }
+}
+// endregion
+
+// region: set_boot_to_access_point_flag_value
+/// Sets the value of the boot flag that tells the system to
+/// force the start into the access point mode.
+fn set_boot_to_access_point_flag_value(value: bool) {
+    unsafe {
+        WIFI_BOOT_MODE = match value {
+            false => 0,
+            true => FORCE_AP_MAGIC
+        };
+    }
+}
+// endregion
+
 // region: led_task
 /// This Task controls the RGB-LED and shows the state of the programm
 #[embassy_executor::task]
@@ -552,11 +699,30 @@ async fn led_task(
 /// On disconnect it tries to reconnect.
 #[embassy_executor::task]
 async fn wifi_task(
+    in_access_mode: bool,
+    controller: WifiController<'static>,
+) -> ! {
+    match in_access_mode {
+        false => {
+            station_wifi_task(controller).await;
+        }
+
+        true => {
+            access_point_wifi_task(controller).await;
+        }
+    }
+}
+// endregion
+
+// region: station_wifi_task
+/// This task continuously tries to connect to WiFi.
+/// On disconnect it tries to reconnect.
+async fn station_wifi_task(
     mut controller: WifiController<'static>
 ) -> ! {
 
     loop {
-        debug!("Trying to connect to the WiFi network ({})...", WIFI_SSID);
+        debug!("Trying to connect to the WiFi network...");
 
         match controller.connect_async().await {
 
@@ -615,30 +781,9 @@ async fn wifi_task(
 
                         // Scan requested by HTTP API.
                         embassy_futures::select::Either::Second(()) => {
-                            info!("Scanning for visible WiFi networks...");
+                            info!("WiFi scan requested");
 
-                            let scan_config = ScanConfig::default()
-                                .with_max(30)
-                                .with_scan_type(
-                                    ScanTypeConfig::Active {
-                                        min: esp_hal::time::Duration::from_millis(100),
-                                        max: esp_hal::time::Duration::from_millis(300)
-                                    }
-                            );
-                            match controller.scan_async(&scan_config).await {
-                                Ok(wifis) => {
-                                    info!("Found {} WiFi networks", wifis.len());
-
-                                    *WIFI_SCAN_RESULTS.lock().await = Some(wifis);
-                                }
-
-                                Err(error) => {
-                                    warn!("WiFi scan failed: {:?}", error);
-                                }
-                            }
-
-                            // Continue waiting.
-                            // Do NOT reconnect here.
+                            scan_wifi_networks(&mut controller).await;
                         }
                     }
                 }
@@ -692,6 +837,53 @@ async fn wifi_task(
 }
 // endregion
 
+// region: access_point_wifi_task
+async fn access_point_wifi_task(mut controller: WifiController<'static>) -> ! {
+    info!("WiFi running in Access Point mode");
+
+    LED_STATE_MANAGER.lock().await.set_system_state(
+        lidar_fill_state::modules::led_state_manager::SystemState::AccessPointMode
+    );
+
+    loop {
+        match WIFI_SCAN_REQUEST.wait().await {
+            () => {
+                info!("Scanning for visible WiFi networks...");
+
+                scan_wifi_networks(&mut controller).await;
+            }
+        }
+    }
+}
+// endregion
+
+// region: scan_wifi_networks
+async fn scan_wifi_networks(
+    controller: &mut WifiController<'static>
+) {
+    let scan_config = ScanConfig::default()
+        .with_max(30)
+        .with_scan_type(
+            ScanTypeConfig::Active {
+                min: esp_hal::time::Duration::from_millis(100),
+                max: esp_hal::time::Duration::from_millis(300),
+            }
+        );
+
+    match controller.scan_async(&scan_config).await {
+        Ok(wifis) => {
+            info!("Found {} WiFi networks", wifis.len());
+
+            *WIFI_SCAN_RESULTS.lock().await = Some(wifis);
+        }
+
+        Err(error) => {
+            warn!("WiFi scan failed: {:?}", error);
+        }
+    }
+}
+// endregion
+
 // region: net_task
 /// This Task keeps the network-card running
 #[embassy_executor::task]
@@ -721,7 +913,8 @@ async fn web_server_task(
     >,
     reading_watch: &'static LidarReadingWatch,
     json_response_buffer: &'static LidarJsonResponseBuffer,
-    led_state_manager: &'static Mutex<RawMutex, LedStateManager<ACTIVITY_COUNT>>
+    led_state_manager: &'static Mutex<RawMutex, LedStateManager<ACTIVITY_COUNT>>,
+    in_access_mode: bool
 ) -> ! {
     info!("HTTP server starting on port 80...");
 
@@ -749,7 +942,8 @@ async fn web_server_task(
                     file_manager,
                     reading_watch, 
                     json_response_buffer,
-                    led_state_manager
+                    led_state_manager,
+                    in_access_mode
                 },
             )
             .await
@@ -762,6 +956,98 @@ async fn web_server_task(
         }
 
         Timer::after(Duration::from_secs(1)).await;
+    }
+}
+// endregion
+
+// region: boot_button_watch_task
+/// This task watches the press state of the boot button.
+/// 
+/// If the boot button is held for 10s the system will restart into
+/// access point mode.
+#[embassy_executor::task]
+async fn boot_button_watch_task(
+    boot_button: esp_hal::gpio::Input<'static>,
+    led_state_manager: &'static Mutex<RawMutex, LedStateManager<ACTIVITY_COUNT>>) -> ! {
+    info!("Watching the boot button...");
+
+    loop {
+        // Wait until button is pressed.
+        if boot_button.is_low() {
+            info!("BOOT button pressed");
+
+            let mut pressed_duration = 0;
+
+            // Measure how long it remains pressed.
+            while boot_button.is_low() {
+                match led_state_manager.lock().await.add_activity(Activity::BootButtonPressed, Some(1000)) {
+                    Ok(()) => (),
+                    Err(_error) => ()
+                }
+                Timer::after_millis(BUTTON_POLL_INTERVAL_MS).await;
+                pressed_duration += BUTTON_POLL_INTERVAL_MS;
+
+                if pressed_duration >= BOOT_HOLD_DURATION_MS {
+                    info!("BOOT held for 10 seconds. Restarting in AP mode!");
+
+                    set_boot_to_access_point_flag_value(true);
+
+                    esp_hal::system::software_reset();
+                }
+            }
+
+            info!("BOOT button released after {} ms", pressed_duration);
+        }
+
+        Timer::after_millis(BUTTON_POLL_INTERVAL_MS).await;
+    }
+}
+// endregion
+
+// region: dhcp_server_task
+#[embassy_executor::task]
+async fn dhcp_server_task(
+    stack: Stack<'static>,
+    ip: Ipv4Addr,
+) {
+    use edge_dhcp::{
+        io::{self, DEFAULT_SERVER_PORT},
+        server::{Server, ServerOptions},
+    };
+    use edge_nal::UdpBind;
+
+    let mut buffer = [0u8; 1500];
+    let mut gateways = [Ipv4Addr::UNSPECIFIED];
+
+    let buffers = UdpBuffers::<3, 1024, 1024, 10>::new();
+    let udp = Udp::new(stack, &buffers);
+
+    let mut socket = udp
+        .bind(SocketAddr::V4(SocketAddrV4::new(
+            Ipv4Addr::UNSPECIFIED,
+            DEFAULT_SERVER_PORT,
+        )))
+        .await
+        .unwrap();
+
+    let mut server = Server::<_, 64>::new_with_et(ip);
+
+    let options = ServerOptions::new(
+        ip,
+        Some(&mut gateways),
+    );
+
+    loop {
+        if let Err(error) = io::server::run(
+            &mut server,
+            &options,
+            &mut socket,
+            &mut buffer,
+        ).await {
+            warn!("DHCP server error: {:?}", error);
+        }
+
+        Timer::after_millis(500).await;
     }
 }
 // endregion
@@ -909,7 +1195,15 @@ fn ws2812_data(
 struct NetworkComponents<'a> {
     runner: Runner<'static, Interface>,
     wifi_controller: WifiController<'a>,
-    stack: Stack<'a>
+    stack: Stack<'a>,
+    in_access_mode: bool
+}
+// endregion
+
+// region: struct WifiCredentials
+struct WifiCredentials {
+    ssid: String<50>,
+    authentication: AuthenticationMethodConfig
 }
 // endregion
 
@@ -1319,6 +1613,7 @@ struct RemainingPeripherals<'a> {
     GPIO6: esp_hal::peripherals::GPIO6<'a>,
     GPIO7: esp_hal::peripherals::GPIO7<'a>,
     GPIO8: esp_hal::peripherals::GPIO8<'a>,
+    GPIO9: esp_hal::peripherals::GPIO9<'a>,
     WIFI: esp_hal::peripherals::WIFI<'a>,
     I2C0: esp_hal::peripherals::I2C0<'a>,
     FLASH: esp_hal::peripherals::FLASH<'a>

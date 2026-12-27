@@ -193,6 +193,95 @@ where
 }
 // endregion
 
+// region: handle_get_system_mode
+/// Gets the current mode of the system
+/// 
+/// ## Return codes
+/// - 200: The sytem mode was retruned
+pub async fn handle_get_system_mode<T, const N: usize>(
+    in_access_mode: bool,
+    json_response_buffer: &'static LidarJsonResponseBuffer,
+    conn: &mut Connection<'_, T, N>,
+) -> Result<(), edge_http::io::Error<T::Error>>
+where
+    T: Read + Write,
+{
+    info!("handle_get_system_mode > Was called...");
+
+    debug!("handle_get_system_mode > Initialising the response...");
+    match conn.initiate_response(
+        200,
+        Some("OK"),
+        &[
+            ("Content-Type", "plain/text"),
+            ("Access-Control-Allow-Origin", "*")
+        ],
+    ).await {
+        Ok(()) => {},
+        Err(error) => {
+            error!("handle_get_system_mode > Error while initializing the response: {}", error);
+            return Err(error);
+        }
+    };
+    trace!("handle_get_system_mode > Response was initialized.");
+
+    debug!("handle_get_system_mode > Writing the json to the response...");
+    let mut response = json_response_buffer.lock().await;
+    response.clear();
+    if in_access_mode {
+        write!(response, "{}", "AcessPointMode").unwrap();
+    }
+    else {
+        write!(response, "{}", "Normal").unwrap();
+    }
+    match conn.write_all(response.as_bytes()).await {
+        Ok(()) => {},
+        Err(error) => {
+            error!("handle_get_system_mode > Error while writing the response body: {}", error);
+            return Err(error);
+        }
+    };
+    trace!("handle_get_system_mode > Text was written. Request completed.");
+
+    return Ok(());
+}
+// endregion
+
+// region: handle_put_restart_system
+/// Restart the sytem
+/// 
+/// ## Return codes
+/// - 204: The system will restart shortly
+pub async fn handle_put_restart_system<T, const N: usize>(
+    conn: &mut Connection<'_, T, N>,
+) -> Result<(), edge_http::io::Error<T::Error>>
+where
+    T: Read + Write,
+{
+    info!("handle_put_restart_system > Was called...");
+
+    debug!("handle_put_restart_system > Initialising the response...");
+    match conn.initiate_response(
+        204,
+        Some("No Content"),
+        &[
+            ("Content-Type", "plain/text"),
+            ("Access-Control-Allow-Origin", "*")
+        ],
+    ).await {
+        Ok(()) => {},
+        Err(error) => {
+            error!("handle_put_restart_system > Error while initializing the response: {}", error);
+            return Err(error);
+        }
+    };
+    trace!("handle_put_restart_system > Response was initialized.");
+    trace!("handle_put_restart_system > No body. Request completed.");
+
+    esp_hal::system::software_reset();
+}
+// endregion
+
 // region: get_fs_stat
 /// Get the stats for the file system
 fn get_fs_stat(

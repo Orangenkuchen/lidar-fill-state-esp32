@@ -1,5 +1,62 @@
 # Lidar-Fill-State-ESP32
 
+With this esp32c6 programm and a lidar-sensor you can measure the fill state of a container.
+
+![The Dashboard](./readme_assets/Dashboard.png)
+
+The programm uses the measurement of the lidar to crate a sheet (e.g. 8x8 points) and uses it to cut the 3D-model in half. It then shows then volume/weight of the lower half.
+
+## Required Hardware
+
+⚠️ TODO: Fill
+
+## Connecting the Hardware
+
+⚠️ TODO: Fill
+
+## Setting up the system
+
+When first transfering the programm to the esp32c6 it will start by initializing the flash for file storage. This can take ~1m.
+
+Afterwards the programm will start in "AccessPointMode". In this mode the esp32 will open an access point. You cann connect to this wifi with the password "12345678". Once connected you can access the website of the esp32 by opening the ip address in the browser (e.g. http://192.168.178.11).
+
+When on the website click on the cog icon to enter the settings view:
+
+![How to go to the settings](./readme_assets/Open_Settings.png)
+
+![Settings View](./readme_assets/Settings_View.png)
+
+On the settings view you must upload a glb with a mesh that represents your container and fill out the form.
+
+### Requirements for the glb
+
+The glb is used for the calculations on how much the container is filled. The glb need the following requirements to work:
+
+- Needs a closed (watertight) mesh that represents the container.
+	- The name of this mesh is needed on the settings page.
+- Needs a camera at the position the lidar will be sitting.
+	- The name of this camera will be needed on the settings page.
+	- The Field-Of-View of the camera must match the FoV of the lidar sensor
+	- If the aspect ratio of the lidar is not 1:1 you can add a custom property to the camera named "aspectRatio" (will be used as vertical_fov = horizontal_fov * aspectRatio).
+- Must be smaller than 2Mib. Should be smaller than 1.5Mib to keep room for history data and logs.
+- Cannot be compressed
+
+Here is an example of a 3d model that works from blender:
+
+![Blender example](./readme_assets/Blender_Example.png)
+
+|Color|Description|
+|-|-|
+|Green|The name of the container mesh. This is needed for the settings formular.|
+|Red|The name of the lidar camera. This is needed for the settings formular.|
+|Orange|The Fov of the camera must be the same as the lidar.|
+|Violett|The AspectRatio of the lidar.|
+
+After the 3D-model is uploaded the and the settings form is filled and saved you need to press the "System neustarten" button to restart the system. After the restart it will try to connect to the entered wifi. After its connected successfully (led turns green) you can access the website of the device under the address [http://lidar-fill-state.local](lidar-fill-state.local) or [http://lidar-fill-state](lidar-fill-state). This will work on a pc but can fail on smartphones. In this case look up the ip address on your router and access this instead.
+
+### Reentering the access point mode
+
+If the esp32 isn't able to connect to the entered wifi after the restart you can force it to return to the access point mode by holding the boot button for 5s wile the programm is running.
 
 ## Development in the DevContainer
 

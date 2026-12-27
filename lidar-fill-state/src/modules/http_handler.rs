@@ -26,7 +26,26 @@ use crate::modules::{
         handle_get_api_data,
         handle_get_api_data_full, 
         handle_get_fillstate
-    }, http_led_handlers::handle_put_led_brightness, http_model3d_handlers::{handle_get_model3d, handle_put_model3d}, http_settings_handlers::{handle_api_get_settings, handle_post_settings, handle_put_settings}, http_system_handlers::{hande_get_visible_wifis, handle_get_api_storage_info}, led_state_manager::LedStateManager, little_fs_storage::LittleFsStorage, vl53l8cx_lidar_service::LidarReadingWatch
+    }, 
+    http_led_handlers::handle_put_led_brightness,
+    http_model3d_handlers::{
+        handle_get_model3d, 
+        handle_put_model3d
+    }, 
+    http_settings_handlers::{
+        handle_api_get_settings,
+        handle_post_settings,
+        handle_put_settings
+    }, 
+    http_system_handlers::{
+        hande_get_visible_wifis,
+        handle_get_api_storage_info,
+        handle_put_restart_system,
+        handle_get_system_mode
+    }, 
+    led_state_manager::LedStateManager, 
+    little_fs_storage::LittleFsStorage, 
+    vl53l8cx_lidar_service::LidarReadingWatch
 };
 
 pub enum WriteFileFromRequestError<E> {
@@ -95,7 +114,8 @@ pub struct HttpHandler<const ACTIVITY_COUNT: usize> {
     >,
     pub reading_watch: &'static LidarReadingWatch,
     pub json_response_buffer: &'static LidarJsonResponseBuffer,
-    pub led_state_manager: &'static Mutex<RawMutex, LedStateManager<ACTIVITY_COUNT>>
+    pub led_state_manager: &'static Mutex<RawMutex, LedStateManager<ACTIVITY_COUNT>>,
+    pub in_access_mode: bool
 }
 
 impl<const ACTIVITY_COUNT: usize> HttpHandler<ACTIVITY_COUNT> {
@@ -324,6 +344,8 @@ impl<const ACTIVITY_COUNT: usize> Handler for HttpHandler<ACTIVITY_COUNT> {
                     (Method::Put, "/api/model3d") => handle_put_model3d(self.file_manager, conn).await,
                     (Method::Put, "/api/led-brightness") => handle_put_led_brightness(self.json_response_buffer, self.led_state_manager, conn).await,
                     (Method::Get, "/api/wifi") => hande_get_visible_wifis(self.json_response_buffer, conn).await,
+                    (Method::Get, "/api/system-mode") => handle_get_system_mode(self.in_access_mode, self.json_response_buffer, conn).await,
+                    (Method::Put, "/api/restart-system") => handle_put_restart_system(conn).await,
                     (Method::Get, "/swagger") => self.serve_static_content(
                         conn,
                         "text/html; charset=utf-8",
