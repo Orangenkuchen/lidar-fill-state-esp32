@@ -8,6 +8,7 @@ import {
     Evaluator,
     INTERSECTION
 } from "three-bvh-csg";
+import { SettingsMain, type Settings } from "./settings.js";
 
 
 /**
@@ -71,16 +72,11 @@ class MainHandler
      * The Canvas where the 3D-Model should be rendered to
      */
     private readonly canvas: HTMLCanvasElement;
-
+    
     /**
-     * The name of the mesh that acts as the main contianer that is filled
+     * The settings to use
      */
-    private readonly containerMeshName: string;
-
-    /**
-     * The name of the camera that acts as the position and fov of the lidar
-     */
-    private readonly lidarCameraName: string;
+    private readonly currentSettingsPromise: Promise<Settings | null>;
 
     /**
      * The main renderer
@@ -183,14 +179,12 @@ class MainHandler
      * 
      * @param window The window the canvas is in
      * @param canvasContainerQuery The query-selector for the container of the canvas where the 3D-model should be drawn
-     * @param containerMeshName The name of the mesh that acts as the main contianer that is filled
-     * @param lidarCameraName The name of the camera that acts as the position and fov of the lidar
+     * @param currentSettingsPromise The settings to use
      */
     public constructor(
         window: Window,
         canvasContainerQuery: string,
-        containerMeshName: string,
-        lidarCameraName: string)
+        currentSettingsPromise: Promise<Settings | null>)
     {
         this.cleanupActions = new Array<() => void>();
         this.cleanupHelpers = new Array<() => void>();
@@ -211,8 +205,7 @@ class MainHandler
         this.contentMesh = null;
 
         this.window = window;
-        this.containerMeshName = containerMeshName;
-        this.lidarCameraName = lidarCameraName;
+        this.currentSettingsPromise = currentSettingsPromise;
 
         let canvasContainer = document.querySelector<HTMLElement>(canvasContainerQuery);
 
@@ -668,14 +661,21 @@ class MainHandler
      *
      * @param loadedGLB The glb that was loaded
      */
-    private HandleOnGlbLoadingIsDone(loadedGLB: GLTF)
+    private async HandleOnGlbLoadingIsDone(loadedGLB: GLTF)
     {
+        let settings = await this.currentSettingsPromise;
+
+        if (settings == null)
+        {
+            throw new Error("The settings couldn't be received.");
+        }
+
         this.loadingPercent = null;
 
         console.debug("3D-Model: Glb was loaded. Adding it to scene...");
         this.mainScene.add(loadedGLB.scene);
 
-        let mainContainerMesh = <THREE.Mesh>loadedGLB.scene.getObjectByName(this.containerMeshName);
+        let mainContainerMesh = <THREE.Mesh>loadedGLB.scene.getObjectByName(settings.main_mesh_name);
         if (mainContainerMesh !== undefined) {
             this.mainContainerMesh = mainContainerMesh;
         }
@@ -685,7 +685,7 @@ class MainHandler
         {
             console.error(
                 "3D-Model: The mesh of the container that is filled wan't found under the name \"%s\". Display will not work correctly.",
-                this.containerMeshName
+                settings.main_mesh_name
             );
             center = new THREE.Vector3(0, 0, 0);
         }
@@ -930,15 +930,22 @@ class MainHandler
      * Sets up the periodic fetching of the lidar reading and
      * creates a mesh from this to represent the fill state in the container
      */
-    private SetupFillStateMesh(): void
+    private async SetupFillStateMesh(): Promise<void>
     {
-        let lidar = this.mainScene.getObjectByName(this.lidarCameraName);
+        let settings = await this.currentSettingsPromise;
+
+        if (settings == null)
+        {
+            throw new Error("The settings couldn't be received.");
+        }
+
+        let lidar = this.mainScene.getObjectByName(settings.lidar_camera_name);
 
         if (lidar === undefined)
         {
             console.error(
                 "3D-Model: Lidar-Camera with the name \"%s\" wan't found. Fillstate will not be shown.",
-                this.lidarCameraName
+                settings.lidar_camera_name
             );
             return;
         }
@@ -946,7 +953,7 @@ class MainHandler
         {
             console.error(
                 "3D-Model: Lidar-Camera was found but isn't a perspective camera. Fillstate will not be shown.",
-                this.lidarCameraName
+                settings.lidar_camera_name
             );
             return;
         }
@@ -976,8 +983,8 @@ class MainHandler
 
                 this.lastSensorTemperature = reading.silicon_temp_degc;
 
-                let newMesh = this.CreateLidarMesh(8, 8, verticalFov, horizontalFov, reading!.distance_mm, 10, 5);
-                let measureMesh = this.CreateLidarMesh(8, 8, verticalFov, horizontalFov, reading!.distance_mm, 0.0001, 0.0001);
+                let newMesh = this.CreateLidarMesh(8, 8, verticalFov, horizontalFov, reading!.distance_mm, 10, 5, settings.content_mesh_material_name);
+                let measureMesh = this.CreateLidarMesh(8, 8, verticalFov, horizontalFov, reading!.distance_mm, 0.0001, 0.0001, settings.content_mesh_material_name);
 
                 newMesh.updateWorldMatrix(true, false);
                 this.mainContainerMesh!.updateWorldMatrix(true, false);
@@ -1037,7 +1044,8 @@ class MainHandler
         fovY_in_deg: number,
         readings_in_mm: Array<number>,
         borderWidth: number = 0.5,
-        extrusionDepth: number = 1.0): THREE.Mesh
+        extrusionDepth: number = 1.0,
+        contentMeshName: string): THREE.Mesh
     {
         const fovX = THREE.MathUtils.degToRad(fovX_in_deg);
         const fovY = THREE.MathUtils.degToRad(fovY_in_deg);
@@ -1289,21 +1297,32 @@ class MainHandler
         // Get the material.
         let material: THREE.MeshStandardMaterial;
 
-        const contentMaterial = this.mainScene.getObjectByName(
-            "ContentMaterial_Helper_Mesh"
-        );
+        let existingMaterial: THREE.Material | undefined;
 
-        const candidate = contentMaterial as THREE.Mesh | undefined;
-        const existingMaterial = candidate?.material;
+        this.mainScene.traverse((object) => {
+            if (object instanceof THREE.Mesh) {
+                const materials = Array.isArray(object.material)
+                    ? object.material
+                    : [object.material];
+
+                existingMaterial = materials.find(
+                    (material) => material.name === contentMeshName
+                );
+
+                if (existingMaterial) {
+                    return;
+                }
+            }
+        });
 
         if (
             existingMaterial &&
-            !Array.isArray(existingMaterial) &&
-            (existingMaterial as THREE.Material).type === "MeshStandardMaterial"
+            existingMaterial instanceof THREE.MeshStandardMaterial
         ) {
-            material = existingMaterial as THREE.MeshStandardMaterial;
+            material = existingMaterial;
         } else {
             material = new THREE.MeshStandardMaterial({
+                name: "ContentMaterial",
                 color: 0x00ff88,
                 side: THREE.DoubleSide,
                 wireframe: false,
@@ -1696,11 +1715,6 @@ function GetElementOrThrowError<TElement extends Element>(selector: string, name
     return element;
 }
 
-// The percentage at which the container is considered full.
-const maxFillPercentage: number = 0.8; // ⚠️ TODO: Move to settings
-// The amount of kilograms per cubic meter filled.
-const killograms_per_m3_filled: number = 650; // ⚠️ TODO: Move to settings
-
 let loadingProgressQuery = ".load-process";
 
 let overlayContainer = GetElementOrThrowError<HTMLElement>(".Overlay", "OverlayContainer");
@@ -1720,7 +1734,8 @@ if (progressElement instanceof HTMLProgressElement == false)
     console.warn(`The Progress-Element "${loadingProgressQuery} wasn't a HTMLProgressElement. Might not work..."`);
 }
 
-let mainHandler = new MainHandler(window, ".CanvasContainer", "Main", "Lidar");
+let currentSettingsPromise = SettingsMain.GetCurrentSettings();
+let mainHandler = new MainHandler(window, ".CanvasContainer", currentSettingsPromise);
 (<any>window).MainHandler = mainHandler;
 
 let numberFormatterNoDecimals = new Intl.NumberFormat(
@@ -1749,13 +1764,29 @@ mainHandler.AddGlbLoadingprogessEventHandler((loadingProgess) => {
     loadingTextElement.innerText = loadingProgess.toString();
 });
 
-mainHandler.AddGlbLoadedEventHandler(()  => {
+mainHandler.AddGlbLoadedEventHandler(async ()  => {
+    let currentSettings = await currentSettingsPromise;
+
+    if (currentSettings == null)
+    {
+        console.log("Error while loading the settings. Was null.");
+        return;
+    }
+
     let maxContainerVolume = mainHandler.CalculateMainContainerVolume();
-    let relaisticMaxContainerVolume = maxContainerVolume * maxFillPercentage;
+    let relaisticMaxContainerVolume = maxContainerVolume * currentSettings.max_percentage_of_container_to_consider_full;
     maxVolumeTextElement.innerText = numberFormatterLong.format(relaisticMaxContainerVolume);
 });
 
-mainHandler.AddNewDataEventHandler(()  => {
+mainHandler.AddNewDataEventHandler(async ()  => {
+    let currentSettings = await currentSettingsPromise;
+
+    if (currentSettings == null)
+    {
+        console.log("Error while loading the settings. Was null (when new data arrived).");
+        return;
+    }
+
     if (mainHandler.LastSensorTemperature == null)
     {
         temperatureTextElement.innerHTML = "error";
@@ -1784,14 +1815,14 @@ mainHandler.AddNewDataEventHandler(()  => {
     }
 
     let maxContainerVolume = mainHandler.CalculateMainContainerVolume();
-    let relaisticMaxContainerVolume = maxContainerVolume * maxFillPercentage;
+    let relaisticMaxContainerVolume = maxContainerVolume * currentSettings.max_percentage_of_container_to_consider_full;
     let filledAmountM3 = mainHandler.CalculateContentVolume();
     let filledPercentage = filledAmountM3 / relaisticMaxContainerVolume;
 
     volumeTextElement.innerText = numberFormatterLong.format(filledAmountM3);
     volumePercentageTextElement.innerText = numberFormatterNoDecimals.format(filledPercentage * 100);
 
-    let relaisticMaxContainerWeightInTons = (relaisticMaxContainerVolume * killograms_per_m3_filled) / 1000;
+    let relaisticMaxContainerWeightInTons = (relaisticMaxContainerVolume * currentSettings.weight_of_cubic_meter_of_material_in_kg) / 1000;
     weightTextElement.innerText = numberFormatterLong.format(relaisticMaxContainerWeightInTons * filledPercentage);
     maxWeightTextElement.innerText = numberFormatterLong.format(relaisticMaxContainerWeightInTons);
 });

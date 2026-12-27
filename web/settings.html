@@ -52,6 +52,24 @@
                             <input name="lidar_camera_name" required type="text" />
                         </div>
                     </label>
+                    <label>
+                        <p>Menge ab wann der Container als voll gillt (in %; 0-100)</p>
+                        <div class="InputContainer">
+                            <input name="max_percentage_of_container_to_consider_full" required type="number" min="0" max="100" />
+                        </div>
+                    </label>
+                    <label>
+                        <p>Kg pro m³ Füllmasse</p>
+                        <div class="InputContainer">
+                            <input name="weight_of_cubic_meter_of_material_in_kg" required type="number" />
+                        </div>
+                    </label>
+                    <label>
+                        <p>Material-Name im 3D-Model für die Füllung</p>
+                        <div class="InputContainer">
+                            <input name="content_mesh_material_name" required type="text" />
+                        </div>
+                    </label>
                     <input type="submit" value="Speichern" />
                 </form>
                 <div class="WifiContainer Border">

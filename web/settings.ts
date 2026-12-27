@@ -30,12 +30,15 @@ interface WifiInfo
     auth_method: string
 }
 
-interface Settings {
+export interface Settings {
     main_mesh_name: string,
     lidar_camera_name: string,
     wifi_ssid: string,
     wifi_password: string
-    wifi_auth_type: string
+    wifi_auth_type: string,
+    max_percentage_of_container_to_consider_full: number,
+    weight_of_cubic_meter_of_material_in_kg: number,
+    content_mesh_material_name: string
 }
 
 /**
@@ -78,7 +81,7 @@ class SvgIcon extends HTMLElement {
 /**
  * The Class for the settings.
  */
-class Main
+export class SettingsMain
 {
     // #region fields
     private readonly uploadForm: HTMLFormElement;
@@ -168,16 +171,31 @@ class Main
         this.uploadForm.onsubmit = (e) => this.HandleOnSettingsFormSubmit(e);
 
         this.currentSysteMode = this.GetCurrentSystemMode();
-        this.currentSettings = this.GetCurrentSettings();
+        this.currentSettings = SettingsMain.GetCurrentSettings();
         this.currentSettings.then(
             (settings) => {
-                if (settings == null) {
-                    return;
+                let wifi_ssid = "";
+                let main_mesh_name = "Main";
+                let lidar_camera_name = "Lidar";
+                let max_percentage_of_container_to_consider_full = 100;
+                let weight_of_cubic_meter_of_material_in_kg = 650;
+                let content_mesh_material_name = "ContentMaterial";
+
+                if (settings != null) {
+                    wifi_ssid = settings.wifi_ssid;
+                    main_mesh_name = settings.main_mesh_name;
+                    lidar_camera_name = settings.lidar_camera_name;
+                    max_percentage_of_container_to_consider_full = settings.max_percentage_of_container_to_consider_full * 100;
+                    weight_of_cubic_meter_of_material_in_kg = settings.weight_of_cubic_meter_of_material_in_kg;
+                    content_mesh_material_name = settings.content_mesh_material_name;
                 }
 
-                (this.uploadForm.elements.namedItem("wifi_name_and_auth_type")! as HTMLSelectElement).value = settings.wifi_ssid;
-                (this.uploadForm.elements.namedItem("main_mesh_name")! as HTMLSelectElement).value = settings.main_mesh_name;
-                (this.uploadForm.elements.namedItem("lidar_camera_name")! as HTMLSelectElement).value = settings.lidar_camera_name;
+                (this.uploadForm.elements.namedItem("wifi_name_and_auth_type")! as HTMLSelectElement).value = wifi_ssid;
+                (this.uploadForm.elements.namedItem("main_mesh_name")! as HTMLInputElement).value = main_mesh_name;
+                (this.uploadForm.elements.namedItem("lidar_camera_name")! as HTMLInputElement).value = lidar_camera_name;
+                (this.uploadForm.elements.namedItem("max_percentage_of_container_to_consider_full")! as HTMLInputElement).value = max_percentage_of_container_to_consider_full.toString();
+                (this.uploadForm.elements.namedItem("weight_of_cubic_meter_of_material_in_kg")! as HTMLInputElement).value = weight_of_cubic_meter_of_material_in_kg.toString();
+                (this.uploadForm.elements.namedItem("content_mesh_material_name")! as HTMLInputElement).value = content_mesh_material_name;
             }
         );
         this.restartButton.onclick = (e) => this.HandleOnRestartButtonClicked(e);
@@ -201,7 +219,7 @@ class Main
      * 
      * @returns Return the settings or null if no settings are set.
      */
-    private async GetCurrentSettings(): Promise<Settings | null>
+    public static async GetCurrentSettings(): Promise<Settings | null>
     {
         let response = await fetch("/api/settings");
 
@@ -425,6 +443,9 @@ class Main
         let wifi_password = formData.get("wifi_password");
         let main_mesh_name = formData.get("main_mesh_name");
         let lidar_camera_name = formData.get("lidar_camera_name");
+        let max_percentage_of_container_to_consider_full = parseFloat(formData.get("max_percentage_of_container_to_consider_full")?.toString() ?? "");
+        let weight_of_cubic_meter_of_material_in_kg = parseFloat(formData.get("weight_of_cubic_meter_of_material_in_kg")?.toString() ?? "");
+        let content_mesh_material_name = formData.get("content_mesh_material_name");
 
         let errors = new Array<string>();
 
@@ -444,6 +465,20 @@ class Main
         {
             errors.push("Der Name von der Kamera die das Lidar darstellt im 3D-Model muss ausgefüllt sein.");
         }
+        if (max_percentage_of_container_to_consider_full == null ||
+            isNaN(max_percentage_of_container_to_consider_full))
+        {
+            errors.push("Die max % ab wann der Container als voll gillt, muss gefüllt sein.");
+        }
+        if (weight_of_cubic_meter_of_material_in_kg == null ||
+            isNaN(weight_of_cubic_meter_of_material_in_kg))
+        {
+            errors.push("Die Kg pro m³ Füllmasse, muss gefüllt sein.");
+        }
+        if (content_mesh_material_name == null)
+        {
+            errors.push("Der Name Material, dass für die Füllung im Container verwendet werden soll muss gefüllt sein.");
+        }
 
         if (errors.length > 0)
         {
@@ -460,8 +495,11 @@ class Main
             wifi_auth_type: auth_type,
             wifi_password: wifi_password!.toString(),
             main_mesh_name: main_mesh_name!.toString(),
-            lidar_camera_name: lidar_camera_name!.toString()
-        }
+            lidar_camera_name: lidar_camera_name!.toString(),
+            max_percentage_of_container_to_consider_full: max_percentage_of_container_to_consider_full! / 100,
+            weight_of_cubic_meter_of_material_in_kg: weight_of_cubic_meter_of_material_in_kg!,
+            content_mesh_material_name: content_mesh_material_name!.toString()
+        };
 
         try {
             const response = await fetch("/api/settings", {
@@ -527,5 +565,7 @@ class Main
     // #endregion
 }
 
-(<any>window).mainClass = new Main();
-window.customElements.define("svg-icon", SvgIcon);
+window.onload = () => {
+    (<any>window).mainClass = new SettingsMain();
+    window.customElements.define("svg-icon", SvgIcon);
+}

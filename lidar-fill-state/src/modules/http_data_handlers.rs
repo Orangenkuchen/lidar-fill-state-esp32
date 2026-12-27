@@ -301,6 +301,8 @@ where
         f.object(|f| {
             // Preserve the original volume key for existing clients.
             f.member("volume_m3", mesh_data.volume_m3)?;
+            f.member("container_volume_m3", mesh_data.container_volume_m3 * settings.max_percentage_of_container_to_consider_full)?;
+            f.member("weight_kg", mesh_data.volume_m3 * settings.weight_of_cubic_meter_of_material_in_kg)?;
             f.member("distance_to_ceiling_m", mesh_data.distance_to_ceiling_m)?;
             f.member("distance_to_floor_m", mesh_data.distance_to_floor_m)
         })
@@ -559,12 +561,41 @@ async fn get_container_mesh_data(
     // Calculate volume
     // --------------------------------------------------
 
+    let total_volume_m3 = calculate_mesh_volume(&solid);
+
+    // Volume calculated from the LiDAR cut.
+    let fill_volume_m3 = calculate_mesh_volume(&result);
+
+    debug!(
+        "Total container volume: {} m³",
+        total_volume_m3
+    );
+
+    debug!(
+        "Calculated fill volume: {} m³",
+        fill_volume_m3
+    );
+
+    Ok(FillMeasurement {
+        container_volume_m3: total_volume_m3,
+        volume_m3: fill_volume_m3,
+        distance_to_ceiling_m,
+        distance_to_floor_m,
+    })
+}
+// endregion
+
+// region: calculate_mesh_volume
+/// Calculate the volume of the mesh
+fn calculate_mesh_volume<const V: usize, const T: usize>(
+    mesh: &MeshStorage<V, T>,
+) -> f64 {
     let mut volume = 0.0f64;
 
-    for triangle in &result.triangles[..result.triangle_count] {
-        let a = result.vertices[triangle.indices[0] as usize];
-        let b = result.vertices[triangle.indices[1] as usize];
-        let c = result.vertices[triangle.indices[2] as usize];
+    for triangle in &mesh.triangles[..mesh.triangle_count] {
+        let a = mesh.vertices[triangle.indices[0] as usize];
+        let b = mesh.vertices[triangle.indices[1] as usize];
+        let c = mesh.vertices[triangle.indices[2] as usize];
 
         let ax = a.x as f64;
         let ay = a.y as f64;
@@ -584,18 +615,7 @@ async fn get_container_mesh_data(
             + az * (bx * cy - by * cx);
     }
 
-    let volume_m3 = volume.abs() / 6.0;
-
-    debug!(
-        "Calculated container volume: {} m³",
-        volume_m3
-    );
-
-    Ok(FillMeasurement {
-        volume_m3: volume_m3,
-        distance_to_ceiling_m,
-        distance_to_floor_m,
-    })
+    volume.abs() / 6.0
 }
 // endregion
 
@@ -856,6 +876,7 @@ pub enum CalculateMeshDataError {
 
 pub struct FillMeasurement {
     volume_m3: f64,
+    container_volume_m3: f64,
     distance_to_ceiling_m: Option<f32>,
     distance_to_floor_m: Option<f32>,
 }

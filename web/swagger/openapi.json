@@ -409,6 +409,20 @@
                     "wifi_auth_type": {
                         "type": "string",
                         "description": "The authentication type of the wifi"
+                    },
+                    "max_percentage_of_container_to_consider_full": {
+                        "type": "number",
+                        "format": "float",
+                        "description": "The percentage (from 0-1) at which the container is consided full. This is usefull when the container should't be filled to the brink."
+                    },
+                    "weight_of_cubic_meter_of_material_in_kg": {
+                        "type": "number",
+                        "format": "float",
+                        "description": "The amount of kilogram an cubic meter of content weighs."
+                    },
+                    "content_mesh_material_name": {
+                        "type": "string",
+                        "description": "The name of the material that should be used for the content of the container."
                     }
                 },
                 "additionalProperties": false
@@ -479,10 +493,20 @@
                     "distance_to_floor_m"
                 ],
                 "properties": {
+                    "container_volume_m3": {
+                        "type": "number",
+                        "format": "float",
+                        "description": "The volume of the container in m³."
+                    },
                     "volume_m3": {
                         "type": "number",
                         "format": "float",
                         "description": "The volume of the content of the container in m³."
+                    },
+                    "weight_kg": {
+                        "type": "number",
+                        "format": "float",
+                        "description": "The weight in kilograms of the content in the container."
                     },
                     "distance_to_ceiling_m": {
                         "type": "number",

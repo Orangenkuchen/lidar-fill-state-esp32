@@ -40,6 +40,8 @@ The glb is used for the calculations on how much the container is filled. The gl
 	- If the aspect ratio of the lidar is not 1:1 you can add a custom property to the camera named "aspectRatio" (will be used as vertical_fov = horizontal_fov * aspectRatio).
 - Must be smaller than 2Mib. Should be smaller than 1.5Mib to keep room for history data and logs.
 - Cannot be compressed
+- Material (Textures) can be added to the glb and will be displayed
+	- If you include a Material with the name `ContentMaterial` this material will be used for the fill content
 
 Here is an example of a 3d model that works from blender:
 

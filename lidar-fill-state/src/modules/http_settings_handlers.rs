@@ -315,6 +315,9 @@ where
             f.member("wifi_ssid", settings.wifi_ssid.as_str())?;
             f.member("wifi_password", settings.wifi_password.as_str())?;
             f.member("wifi_auth_type", settings.wifi_auth_type.as_str())?;
+            f.member("max_percentage_of_container_to_consider_full", settings.max_percentage_of_container_to_consider_full)?;
+            f.member("weight_of_cubic_meter_of_material_in_kg", settings.weight_of_cubic_meter_of_material_in_kg)?;
+            f.member("content_mesh_material_name", settings.content_mesh_material_name.as_str())?;
 
             Ok(())
         })
@@ -435,7 +438,10 @@ pub struct Settings {
     pub lidar_camera_name: String,
     pub wifi_ssid: String,
     pub wifi_password: String,
-    pub wifi_auth_type: String
+    pub wifi_auth_type: String,
+    pub max_percentage_of_container_to_consider_full: f64,
+    pub weight_of_cubic_meter_of_material_in_kg: f64,
+    pub content_mesh_material_name: String
 }
 
 impl<'text, 'raw> TryFrom<RawJsonValue<'text, 'raw>> for Settings {
@@ -459,13 +465,19 @@ fn parse_settings_from_json<'text, 'raw>(
     let wifi_ssid: &str = value.to_member("wifi_ssid")?.required()?.try_into()?;
     let wifi_password: &str = value.to_member("wifi_password")?.required()?.try_into()?;
     let wifi_auth_type: &str = value.to_member("wifi_auth_type")?.required()?.try_into()?;
+    let max_percentage_of_container_to_consider_full: f64 = value.to_member("max_percentage_of_container_to_consider_full")?.required()?.try_into()?;
+    let weight_of_cubic_meter_of_material_in_kg: f64 = value.to_member("weight_of_cubic_meter_of_material_in_kg")?.required()?.try_into()?;
+    let content_mesh_material_name: &str = value.to_member("content_mesh_material_name")?.required()?.try_into()?;
 
     Ok(Settings {
         main_mesh_name: main_mesh_name.to_string(),
         lidar_camera_name: lidar_camera_name.to_string(),
         wifi_ssid: wifi_ssid.to_string(),
         wifi_password: wifi_password.to_string(),
-        wifi_auth_type: wifi_auth_type.to_string()
+        wifi_auth_type: wifi_auth_type.to_string(),
+        max_percentage_of_container_to_consider_full: max_percentage_of_container_to_consider_full,
+        weight_of_cubic_meter_of_material_in_kg: weight_of_cubic_meter_of_material_in_kg,
+        content_mesh_material_name: content_mesh_material_name.to_string()
     })
 }
 // endregion
@@ -482,6 +494,9 @@ fn parse_settings_to_json(
             f.member("wifi_ssid", &settings.wifi_ssid)?;
             f.member("wifi_password", &settings.wifi_password)?;
             f.member("wifi_auth_type", &settings.wifi_auth_type)?;
+            f.member("max_percentage_of_container_to_consider_full", &settings.max_percentage_of_container_to_consider_full)?;
+            f.member("weight_of_cubic_meter_of_material_in_kg", &settings.weight_of_cubic_meter_of_material_in_kg)?;
+            f.member("content_mesh_material_name", &settings.content_mesh_material_name)?;
             Ok(())
         })
     }))
@@ -529,7 +544,10 @@ fn parse_settings_from_www_form(
         lidar_camera_name: lidar_camera_name.unwrap_or_default(),
         wifi_ssid: wifi_ssid.unwrap_or_default(),
         wifi_password: wifi_password.unwrap_or_default(),
-        wifi_auth_type: wifi_auth_type.unwrap_or_default()
+        wifi_auth_type: wifi_auth_type.unwrap_or_default(),
+        content_mesh_material_name: alloc::string::String::new(),
+        max_percentage_of_container_to_consider_full: 0.0,
+        weight_of_cubic_meter_of_material_in_kg: 0.0
     })
 }
 // endregion
