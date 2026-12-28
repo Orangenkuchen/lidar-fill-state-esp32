@@ -23,9 +23,11 @@ use esp_radio::wifi::DisconnectReason;
 use esp_radio::wifi::ap::AccessPointConfig;
 use esp_radio::wifi::scan::{ScanConfig, ScanTypeConfig};
 use heapless::String;
+use lidar_fill_state::modules::http_data_handlers::{CalculateMeshDataError, get_container_mesh_data};
+use lidar_fill_state::modules::http_history_data_handlers::{DataPoint, save_history_data_point};
 use lidar_fill_state::modules::http_settings_handlers::load_settings_from_flash;
 use lidar_fill_state::{WIFI_SCAN_REQUEST, WIFI_SCAN_RESULTS};
-use lidar_fill_state::modules::clock::CLOCK;
+use lidar_fill_state::modules::clock::{CLOCK};
 use lidar_fill_state::modules::file_manager::FileManager;
 use lidar_fill_state::modules::http_handler::{HttpHandler, LidarJsonResponseBuffer};
 use lidar_fill_state::modules::led_state_manager::{Activity, LedStateManager, SystemState};
@@ -350,6 +352,11 @@ async fn main(spawner: Spawner) -> ! {
             network_components.in_access_mode
         )
         .expect("failed to spawn web server task")
+    );
+
+    spawner.spawn(
+        save_history_data_task(filesystem, reading_watch)
+        .expect("failed to spawn save history data task")
     );
 
     loop {
@@ -1000,6 +1007,136 @@ async fn boot_button_watch_task(
         }
 
         Timer::after_millis(BUTTON_POLL_INTERVAL_MS).await;
+    }
+}
+// endregion
+
+// region: save_history_data_task
+/// This task saves history data periodically
+#[embassy_executor::task]
+async fn save_history_data_task(
+    filesystem: &'static Mutex<
+        NoopRawMutex,
+        Filesystem<LittleFsStorage<'static>>,
+    >,
+    reading_watch: &'static LidarReadingWatch) -> ! {
+    info!("save_history_data_task > Running loop for saving history data...");
+    Timer::after_secs(30).await;
+    let mut first_cylce = true;
+
+    loop {
+        if first_cylce == false {
+            const SECONDS_BETWEEN: u64 = 3600;
+            debug!("save_history_data_task > Waiting {}s before saving the next history data...", SECONDS_BETWEEN);
+            Timer::after_secs(SECONDS_BETWEEN).await;
+        }
+
+        first_cylce = false;
+
+        info!("save_history_data_task > Collecting the current data and saving it in the history data...");
+
+        debug!("get_container_mesh_data > Getting the settings from the disk...");
+        let settings = match load_settings_from_flash(filesystem).await {
+            Ok(value) => value,
+            Err(_error) => {
+                error!("save_history_data_task > Error while loading the settings. Skipping the saving of history data for this cycle...");
+                
+                Timer::after_secs(3600).await;
+                continue;
+            }
+        };
+        trace!("get_container_mesh_data > Settings received.");
+
+        debug!("get_container_mesh_data > Getting the last lidar reading...");
+        let mut receiver = match reading_watch.receiver() {
+            Some(value) => value,
+            None => {
+                error!("save_history_data_task > Couldn't enter the lidar reader mutex. Skipping the saving of history data for this cycle...");
+                continue
+            }
+        };
+        trace!("get_container_mesh_data > Lidar reading received.");
+
+        let lidar_reading = receiver.get().await;
+
+        debug!("get_container_mesh_data > Getting the container fill data...");
+        let data = match get_container_mesh_data(filesystem, reading_watch, &settings).await {
+            Ok(value) => value,
+            Err(error) => match error {
+                CalculateMeshDataError::IoError { error } => {
+                    error!("save_history_data_task > IoError while saving the history data: {}", error);
+                    continue;
+                },
+                CalculateMeshDataError::ContainerMissingIndecies => {
+                    error!("save_history_data_task > Error ContainerMissingIndecies while saving the history data.");
+                    continue;
+                },
+                CalculateMeshDataError::GlbParseError { error } => {
+                    error!("save_history_data_task > GlbParseError while saving the history data: {}", error);
+                    continue;
+                },
+                CalculateMeshDataError::MeshCutError => {
+                    error!("save_history_data_task > Error MeshCutError while saving the history data.");
+                    continue;
+                },
+                CalculateMeshDataError::ReaderMutexFull => {
+                    error!("save_history_data_task > Error ReaderMutexFull while saving the history data.");
+                    continue;
+                }
+            }
+        };
+        trace!("get_container_mesh_data > Container data received.");
+
+        let distance_to_ceiling_m = match data.distance_to_ceiling_m {
+            None => 0.0,
+            Some(value) => value
+        };
+        let distance_to_floor_m = match data.distance_to_floor_m {
+            None => 0.0,
+            Some(value) => value
+        };
+
+        debug!("get_container_mesh_data > Saving the history data...");
+        match save_history_data_point(
+            filesystem,
+            DataPoint {
+                timestamp: lidar_reading.last_read_timestamp,
+                volume_m3: half::f16::from_f64(data.volume_m3),
+                distance_to_ceiling: half::f16::from_f32(distance_to_ceiling_m),
+                distance_to_floor: half::f16::from_f32(distance_to_floor_m),
+                sensor_temperature_celcius: half::f16::from_f32(lidar_reading.silicon_temp_degc as f32)
+            }
+        ).await {
+            Ok(()) => (),
+            Err(error) => match error {
+                lidar_fill_state::modules::http_history_data_handlers::SaveHistoryDataError::CreateFolderError { error } => error!(
+                    "save_history_data_task > Error while saving the history data. Folder for the data couldn't be created: {}",
+                    error
+                ),
+                lidar_fill_state::modules::http_history_data_handlers::SaveHistoryDataError::DataWrittenPartially { expected_byte_count, written_byte_count } => error!(
+                    "save_history_data_task > Error while saving the history data. Header for the new history data file wasn't written completly (expected_byte_count: {}; written_byte_count: {}).",
+                    expected_byte_count,
+                    written_byte_count
+                ),
+                lidar_fill_state::modules::http_history_data_handlers::SaveHistoryDataError::FileOpenError { error } => error!(
+                    "save_history_data_task > Error while saving the history data. Couldn't open the history file: {}",
+                    error
+                ),
+                lidar_fill_state::modules::http_history_data_handlers::SaveHistoryDataError::FilePathError { error } => error!(
+                    "save_history_data_task > Error while saving the history data. Couldn't form the path for the history file: {}",
+                    error
+                ),
+                lidar_fill_state::modules::http_history_data_handlers::SaveHistoryDataError::WriteDataError { error } => error!(
+                    "save_history_data_task > Error while saving the history data. Couldn't write the data to the history file: {}",
+                    error
+                ),
+                lidar_fill_state::modules::http_history_data_handlers::SaveHistoryDataError::WriteHeaderError { error } => error!(
+                    "save_history_data_task > Error while saving the history data. Couldn't write the header to the history file: {}",
+                    error
+                )
+            }
+        };
+        trace!("get_container_mesh_data > History data saved.");
     }
 }
 // endregion

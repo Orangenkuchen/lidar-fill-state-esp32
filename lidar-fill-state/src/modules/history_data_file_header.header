@@ -1,0 +1,1 @@
+# Format (all LE not BE): | 8 byte date | 2 byte filled volume m3 | 2 byte distance to floor | 2 bytes distance to ceiling | 2 bytes sensor temperature

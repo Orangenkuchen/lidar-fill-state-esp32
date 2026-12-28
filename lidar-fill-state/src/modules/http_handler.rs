@@ -26,26 +26,16 @@ use crate::modules::{
         handle_get_api_data,
         handle_get_api_data_full, 
         handle_get_fillstate
-    }, 
-    http_led_handlers::handle_put_led_brightness,
-    http_model3d_handlers::{
+    }, http_history_data_handlers::{handle_delete_history_data, handle_get_history_data}, http_led_handlers::handle_put_led_brightness, http_model3d_handlers::{
         handle_get_model3d, 
         handle_put_model3d
-    }, 
-    http_settings_handlers::{
+    }, http_settings_handlers::{
         handle_api_get_settings,
         handle_post_settings,
         handle_put_settings
-    }, 
-    http_system_handlers::{
-        hande_get_visible_wifis,
-        handle_get_api_storage_info,
-        handle_put_restart_system,
-        handle_get_system_mode
-    }, 
-    led_state_manager::LedStateManager, 
-    little_fs_storage::LittleFsStorage, 
-    vl53l8cx_lidar_service::LidarReadingWatch
+    }, http_system_handlers::{
+        hande_get_visible_wifis, handle_get_api_storage_info, handle_get_system_mode, handle_put_restart_system
+    }, led_state_manager::LedStateManager, little_fs_storage::LittleFsStorage, vl53l8cx_lidar_service::LidarReadingWatch
 };
 
 pub enum WriteFileFromRequestError<E> {
@@ -346,6 +336,8 @@ impl<const ACTIVITY_COUNT: usize> Handler for HttpHandler<ACTIVITY_COUNT> {
                     (Method::Get, "/api/wifi") => hande_get_visible_wifis(self.json_response_buffer, conn).await,
                     (Method::Get, "/api/system-mode") => handle_get_system_mode(self.in_access_mode, self.json_response_buffer, conn).await,
                     (Method::Put, "/api/restart-system") => handle_put_restart_system(conn).await,
+                    (Method::Get, "/api/history") => handle_get_history_data(self.filesystem, self.json_response_buffer, conn).await,
+                    (Method::Delete, "/api/history") => handle_delete_history_data(self.filesystem, conn).await,
                     (Method::Get, "/swagger") => self.serve_static_content(
                         conn,
                         "text/html; charset=utf-8",
@@ -428,6 +420,33 @@ pub enum Respond304OrCreateETagResult {
     Responded304,
     CreatedEtag { etag: heapless::String<10>, }
 }
+
+// region: setup_204_no_content_code
+/// Answers the http request with 204 No Content
+pub async fn setup_204_no_content_code<T, const N: usize>(
+    conn: &mut Connection<'_, T, N>
+) -> Result<(), edge_http::io::Error<T::Error>> 
+where
+    T: Read + Write {
+    debug!("setup_204_no_content_code > Initialising the response...");
+    match conn.initiate_response(
+        204,
+        Some("No Content"),
+        &[
+            ("Access-Control-Allow-Origin", "*")
+        ],
+    ).await {
+        Ok(()) => {},
+        Err(error) => {
+            error!("setup_204_no_content_code > Error while initializing the response: {}", error);
+            return Err(error);
+        }
+    };
+    trace!("setup_204_no_content_code > Response was initialized.");
+    
+    Ok(())
+}
+// endregion
 
 // region: answer_client_304_if_not_modified_or_crate_etag
 /// Anwsers the http request with a 304 Not Modified if the etag matches.
@@ -660,6 +679,52 @@ where
 }
 // endregion
 
+// region: setup_400_code_general
+/// Setts the http code 400 on the connection and a description
+/// for the body that the json was wrong
+/// 
+/// ## Parameters 
+/// - conn: The connection to write the code to
+pub async fn setup_400_code_general<T, const N: usize>(
+    conn: &mut Connection<'_, T, N>,
+    body_text: &str
+) -> Result<(), edge_http::io::Error<T::Error>>
+where
+    T: Read + Write,
+{
+    debug!("setup_400_code_general > Was called...");
+
+    debug!("setup_400_code_general > Body is too long. Initialising 400...");
+    match conn.initiate_response(
+        400,
+        Some("Bad Request"),
+        &[
+            ("Content-Type", "application/json"),
+            ("Access-Control-Allow-Origin", "*")
+        ],
+    ).await {
+        Ok(()) => {},
+        Err(error) => {
+            error!("setup_400_code_general > Error while initializing the response: {}", error);
+            return Err(error);
+        }
+    };
+    trace!("setup_400_code_general > Response was initialized.");
+
+    debug!("setup_400_code_general > Writing the json to the response...");
+    match conn.write_all(body_text.as_bytes()).await {
+        Ok(()) => {},
+        Err(error) => {
+            error!("setup_400_code_general > Error while writing the response body: {}", error);
+            return Err(error);
+        }
+    };
+    trace!("setup_400_code_general > Text was written. Request completed.");
+
+    return Ok(());
+}
+// endregion
+
 // region: setup_424_code_failed_dependency
 /// Setts the http code 424 on the connection and the description for the body
 /// 
@@ -821,12 +886,12 @@ where
 }
 // endregion
 
-pub fn get_query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+pub fn get_query_param<'a>(query: &str, name: &str) -> Option<alloc::string::String> {
     query.split('&').find_map(|parameter| {
         let (key, value) = parameter.split_once('=').unwrap_or((parameter, ""));
 
         if key == name {
-            Some(value)
+            Some(value.replace("%3A", ":"))
         } else {
             None
         }

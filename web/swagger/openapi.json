@@ -376,6 +376,84 @@
                     }
                 }
             }
+        },
+        "/api/history": {
+            "get": {
+                "tags": [
+                    "History"
+                ],
+                "summary": "Gets the history data.",
+                "operationId": "getHistoryData",
+                "parameters": [
+                    {
+                        "name": "from",
+                        "description": "From which timestamp the history data shoud be get.",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "format": "date"
+                        },
+                        "in": "query"
+                    },
+                    {
+                        "name": "till",
+                        "description": "Till which timestamp the history data shoud be get.",
+                        "required": false,
+                        "schema": {
+                            "type": "string",
+                            "format": "date"
+                        },
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The history data from the timespan.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/components/schemas/DataPoint"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "tags": [
+                    "History"
+                ],
+                "summary": "Removes the history data for a month.",
+                "operationId": "deleteHistoryData",
+                "parameters": [
+                    {
+                        "name": "year",
+                        "description": "The year of the data.",
+                        "required": true,
+                        "schema": {
+                            "type": "number"
+                        },
+                        "in": "query"
+                    },
+                    {
+                        "name": "month",
+                        "description": "The month of the data.",
+                        "required": true,
+                        "schema": {
+                            "type": "number"
+                        },
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "The history data was deleted."
+                    }
+                }
+            }
         }
     },
     "components": {
@@ -665,6 +743,46 @@
                     "auth_method": {
                         "type": "string",
                         "description": "The authentication method."
+                    }
+                }
+            },
+            "DataPoint": {
+                "type": "object",
+                "required": [
+                    "timestamp",
+                    "volume_m3",
+                    "distance_to_floor",
+                    "distance_to_ceiling",
+                    "sensor_temperature_celcius"
+                ],
+                "properties": {
+                    "timestamp": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "The timestamp of the data point."
+                    },
+                    "volume_m3": {
+                        "type": "number",
+                        "format": "float",
+                        "description": "The volume of the content in m³."
+                    },
+                    "distance_to_floor": {
+                        "type": "number",
+                        "format": "float",
+                        "minimum": 0,
+                        "description": "The distance to the floor of the container in m."
+                    },
+                    "distance_to_ceiling": {
+                        "type": "number",
+                        "format": "float",
+                        "minimum": 0,
+                        "description": "The distance to the ceiling of the container in m."
+                    },
+                    "sensor_temperature_celcius": {
+                        "type": "number",
+                        "format": "float",
+                        "minimum": 0,
+                        "description": "The temperature of the lidar sensor in °C."
                     }
                 }
             }

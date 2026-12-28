@@ -345,7 +345,7 @@ where
 // region: get_container_mesh_data
 /// Calculates the fill measurments with the lidar-reading
 /// and the 3d model from the storage
-async fn get_container_mesh_data(
+pub async fn get_container_mesh_data(
     filesystem: &'static Mutex<
         NoopRawMutex,
         Filesystem<LittleFsStorage<'static>>,
@@ -875,10 +875,10 @@ pub enum CalculateMeshDataError {
 }
 
 pub struct FillMeasurement {
-    volume_m3: f64,
-    container_volume_m3: f64,
-    distance_to_ceiling_m: Option<f32>,
-    distance_to_floor_m: Option<f32>,
+    pub volume_m3: f64,
+    pub container_volume_m3: f64,
+    pub distance_to_ceiling_m: Option<f32>,
+    pub distance_to_floor_m: Option<f32>,
 }
 
 struct StdFileReader<'a, S: Storage> {
