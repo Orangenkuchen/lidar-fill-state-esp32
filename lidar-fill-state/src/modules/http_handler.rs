@@ -62,15 +62,23 @@ const HTTP_INDEX_JS: &'static [u8] = gzip_bytes!("../web/dist/index.js");
 /// The map for the js of the index page of the webserver
 const HTTP_INDEX_JS_MAP: &'static [u8] = gzip_bytes!("../web/dist/index.js.map");
 /// The html of the settings page of the webserver
-const HTTP_SETTINGS_HTML: &'static [u8] = gzip_bytes!("../web/settings.html");
+const HTTP_SETTINGS_HTML: &'static [u8] = gzip_bytes!("../web/settings/settings.html");
 /// The js of the settings page of the webserver
-const HTTP_SETTINGS_JS: &'static [u8] = gzip_bytes!("../web/dist/settings.js");
+const HTTP_SETTINGS_JS: &'static [u8] = gzip_bytes!("../web/dist/settings/settings.js");
 /// The map for the js of the settings page of the webserver
-const HTTP_SETTINGS_JS_MAP: &'static [u8] = gzip_bytes!("../web/dist/settings.js.map");
+const HTTP_SETTINGS_JS_MAP: &'static [u8] = gzip_bytes!("../web/dist/settings/settings.js.map");
+/// The html of the history page of the webserver
+const HTTP_HISTORY_HTML: &'static [u8] = gzip_bytes!("../web/history/history.html");
+/// The js of the history page of the webserver
+const HTTP_HISTORY_JS: &'static [u8] = gzip_bytes!("../web/dist/history/history.js");
+/// The map for the js of the history page of the webserver
+const HTTP_HISTORY_JS_MAP: &'static [u8] = gzip_bytes!("../web/dist/history/history.js.map");
 /// The base css of the web pages of the webserver
 const HTTP_BASE_STYLE_CSS: &'static [u8] = gzip_bytes!("../web/assets/base_style.css");
-/// The base css of the web pages of the webserver
+/// The cog icon
 const HTTP_COG_ICON: &'static [u8] = gzip_bytes!("../web/assets/cog_icon.svg");
+/// The chart icon
+const HTTP_CHART_ICON: &'static [u8] = gzip_bytes!("../web/assets/chart_icon.svg");
 /// The Wifi-Icon
 const HTTP_WIFI_ICON: &'static [u8] = gzip_bytes!("../web/assets/wifi_signal.svg");
 /// The Fav-Icon of the website
@@ -307,20 +315,35 @@ impl<const ACTIVITY_COUNT: usize> Handler for HttpHandler<ACTIVITY_COUNT> {
                         "application/json; charset=utf-8",
                         HTTP_INDEX_JS_MAP
                     ).await,
-                    (Method::Get, "/settings") => self.serve_static_content(
+                    (Method::Get, "/settings/settings") => self.serve_static_content(
                         conn,
                         "text/html; charset=utf-8",
                         HTTP_SETTINGS_HTML
                     ).await,
-                    (Method::Get, "/settings.js") => self.serve_static_content(
+                    (Method::Get, "/settings/settings.js") => self.serve_static_content(
                         conn,
                         "application/javascript; charset=utf-8",
                         HTTP_SETTINGS_JS
                     ).await,
-                    (Method::Get, "/settings.js.map") => self.serve_static_content(
+                    (Method::Get, "/settings/settings.js.map") => self.serve_static_content(
                         conn,
                         "application/json; charset=utf-8",
                         HTTP_SETTINGS_JS_MAP
+                    ).await,
+                    (Method::Get, "/history/history") => self.serve_static_content(
+                        conn,
+                        "text/html; charset=utf-8",
+                        HTTP_HISTORY_HTML
+                    ).await,
+                    (Method::Get, "/history/history.js") => self.serve_static_content(
+                        conn,
+                        "application/javascript; charset=utf-8",
+                        HTTP_HISTORY_JS
+                    ).await,
+                    (Method::Get, "/history/history.js.map") => self.serve_static_content(
+                        conn,
+                        "application/json; charset=utf-8",
+                        HTTP_HISTORY_JS_MAP
                     ).await,
                     (Method::Post, "/settings") => handle_post_settings(self.filesystem, self.json_response_buffer, conn).await,
                     (Method::Get, "/success") => self.serve_static_content(
@@ -357,6 +380,11 @@ impl<const ACTIVITY_COUNT: usize> Handler for HttpHandler<ACTIVITY_COUNT> {
                         conn,
                         "image/svg+xml",
                         HTTP_COG_ICON
+                    ).await,
+                    (Method::Get, "/assets/chart_icon.svg") => self.serve_static_content(
+                        conn,
+                        "image/svg+xml",
+                        HTTP_CHART_ICON
                     ).await,
                     (Method::Get, "/favicon.ico") => self.serve_static_content(
                         conn,
@@ -901,12 +929,9 @@ pub fn get_query_param<'a>(query: &str, name: &str) -> Option<alloc::string::Str
 pub fn parse_datetime(value: &str) -> Option<fasttime::OffsetDateTime> {
     let bytes = value.as_bytes();
 
-    if bytes.len() < 20 {
-        return None;
-    }
-
     // YYYY-MM-DDTHH:MM:SS
-    if bytes[4] != b'-'
+    if bytes.len() < 20
+        || bytes[4] != b'-'
         || bytes[7] != b'-'
         || bytes[10] != b'T'
         || bytes[13] != b':'
@@ -928,17 +953,41 @@ pub fn parse_datetime(value: &str) -> Option<fasttime::OffsetDateTime> {
     let minute = number(14, 16)?;
     let second = number(17, 19)?;
 
+    let mut pos = 19;
+    let mut nanosecond = 0u32;
+
+    // Optional fractional seconds
+    if bytes.get(pos) == Some(&b'.') {
+        pos += 1;
+
+        let start = pos;
+
+        while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
+            pos += 1;
+        }
+
+        let digits = pos - start;
+
+        if digits == 0 || digits > 9 {
+            return None;
+        }
+
+        let fraction = number(start, pos)? as u32;
+
+        nanosecond = fraction * 10u32.pow((9 - digits) as u32);
+    }
+
     // Parse timezone
-    let offset_seconds = match bytes.get(19)? {
-        b'Z' if bytes.len() == 20 => 0,
+    let offset_seconds = match bytes.get(pos)? {
+        b'Z' if pos + 1 == bytes.len() => 0,
 
-        b'+' | b'-' if bytes.len() == 25
-            && bytes[22] == b':' =>
+        b'+' | b'-' if pos + 6 == bytes.len()
+            && bytes[pos + 3] == b':' =>
         {
-            let sign = if bytes[19] == b'+' { 1 } else { -1 };
+            let sign = if bytes[pos] == b'+' { 1 } else { -1 };
 
-            let hours = number(20, 22)?;
-            let minutes = number(23, 25)?;
+            let hours = number(pos + 1, pos + 3)?;
+            let minutes = number(pos + 4, pos + 6)?;
 
             if hours > 23 || minutes > 59 {
                 return None;
@@ -963,12 +1012,13 @@ pub fn parse_datetime(value: &str) -> Option<fasttime::OffsetDateTime> {
                 hour: hour as u8,
                 minute: minute as u8,
                 second: second as u8,
-                nanosecond: 0,
+                nanosecond,
             },
         },
         offset,
     })
 }
+
 
 #[derive(Debug)]
 pub enum JsonParseError {

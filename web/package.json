@@ -1,12 +1,16 @@
 {
   "devDependencies": {
     "@types/three": "^0.180.0",
+    "chartjs-adapter-date-fns": "^3.0.0",
+    "date-fns": "^4.4.0",
     "three-bvh-csg": "^0.0.17",
     "three-mesh-bvh": "^0.9.10",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "type": "module",
   "dependencies": {
+    "chart.js": "^4.6.4",
+    "chartjs-plugin-annotation": "^3.1.0",
     "three": "^0.180.0"
   }
 }

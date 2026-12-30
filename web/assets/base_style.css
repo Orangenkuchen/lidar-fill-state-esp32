@@ -21,6 +21,7 @@ body {
     --picture-filter: initial;
     --picture-filter-hover: brightness(120%);
     --picture-filter-hover-active: brightness(140%);
+    --picture-active-filter: brightness(0) saturate(100%) invert(36%) sepia(82%) saturate(3381%) hue-rotate(113deg) brightness(97%) contrast(104%);
     --container-background-color: #dfdfdf;
     --container-border-color: #7b7d80;
     --overlay-color: #0000008c;
@@ -63,6 +64,7 @@ body {
         --picture-filter: invert();
         --picture-filter-hover: invert() brightness(80%);
         --picture-filter-hover-active: invert() brightness(65%);
+        --picture-active-filter: brightness(0) saturate(100%) invert(36%) sepia(82%) saturate(3381%) hue-rotate(113deg) brightness(97%) contrast(104%);
         --container-background-color: #161618;
         --container-border-color: #3f4042;
         --overlay-color: #0000008c;
@@ -76,10 +78,13 @@ form {
     flex-direction: column;
 
     gap: 15px;
+    box-sizing: border-box;
 
     overflow: hidden;
 
     flex-shrink: 0;
+
+    width: 100%;
 
     &.Thin {
         max-width: 400px;
@@ -214,6 +219,8 @@ progress::-moz-progress-bar {
 }
 
 .MainHeader {
+    flex-shrink: 0;
+
     display: flex;
     flex-direction: row;
 
@@ -255,6 +262,7 @@ progress::-moz-progress-bar {
         font-size: 25px;
     }
 
+    .HistoryButton,
     .SettingsButton {
         height: 100%;
 
@@ -278,6 +286,8 @@ progress::-moz-progress-bar {
     display: flex;
     flex-direction: column;
     gap: 10px;
+
+    view-transition-name: main-content;
 
     --padding: 10px;
     padding-left: var(--padding);
@@ -409,8 +419,8 @@ progress::-moz-progress-bar {
             }
         }
 
-        a.Breadcrumb {
-            font-size: 16px;
+        .Breadcrumb {
+            font-size: 12px;
         }
     }
 
@@ -453,6 +463,10 @@ progress::-moz-progress-bar {
 img.Icon {
     filter: var(--picture-filter);
     transition: 100ms;
+
+    &.Active {
+        filter: var(--picture-active-filter);
+    }
 
     &.HoverEffect {
         cursor: pointer;
@@ -548,5 +562,86 @@ svg-icon {
                 }
             }
         }
+    }
+}
+
+.ButtonContainer {
+    display: flex;
+
+    flex-direction: row;
+
+    gap: 10px;
+
+    --size: 30px;
+    height: var(--size);
+
+    button {
+        width: var(--size);
+        height: var(--size);
+    }
+
+    p {
+        margin: 0;
+        
+        line-height: var(--size);
+    }
+}
+
+.Canvases {
+    display: flex;
+
+    flex-direction: column;
+
+    gap: 30px;
+
+    .CanvasContainer {
+        display: flex;
+
+        flex-direction: column;
+
+        gap: 5px;
+
+        p {
+            margin: 0;
+        }
+
+        canvas {
+            max-height: 300px;
+            width: 100%;
+        }
+    }
+}
+
+.PaddingTop {
+    padding-top: 10px;
+}
+
+@view-transition {
+    navigation: auto;
+}
+
+::view-transition-old(main-content) {
+  animation: slide-out 0.2s cubic-bezier(0.86, 0, 0.07, 1) forwards;
+}
+
+::view-transition-new(main-content) {
+  animation: slide-in 0.2s cubic-bezier(0.86, 0, 0.07, 1) forwards;
+}
+
+@keyframes slide-in {
+    from {
+        transform: translateX(100%);
+    }
+    to {
+        transform: translateX(0);
+    }
+}
+
+@keyframes slide-out {
+    from {
+        transform: translateX(0);
+    }
+    to {
+        transform: translateX(-100%);
     }
 }

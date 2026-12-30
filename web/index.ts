@@ -8,7 +8,7 @@ import {
     Evaluator,
     INTERSECTION
 } from "three-bvh-csg";
-import { SettingsMain, type Settings } from "./settings.js";
+import { SettingsMain, type Settings } from "./settings/settings.js";
 
 
 /**

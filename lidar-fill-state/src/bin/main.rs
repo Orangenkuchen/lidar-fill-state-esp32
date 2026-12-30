@@ -119,7 +119,7 @@ const FILE_SYSTEM_CACHE_SIZE: u32 = 4 * 1_024;
 /// will go into access point mode when starting
 const FORCE_AP_MAGIC: u32 = 0xCAFE_BEEF;
 
-const STACK_SOCKETS: usize = 16;
+const STACK_SOCKETS: usize = 18;
 
 // Reserve capacity for the HTTP server's own socket usage.
 const RESERVED_SOCKETS: usize = 6;

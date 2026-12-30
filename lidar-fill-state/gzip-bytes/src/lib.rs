@@ -15,8 +15,6 @@ pub fn gzip_bytes(input: TokenStream) -> TokenStream {
 
     let path = Path::new(&manifest_dir).join(&relative_path);
 
-    eprintln!("[gzip_bytes] Reading {}", path.display());
-
     let data = std::fs::read(&path)
         .unwrap_or_else(|e| panic!("Failed to read {}: {e}", path.display()));
 
@@ -26,7 +24,9 @@ pub fn gzip_bytes(input: TokenStream) -> TokenStream {
     let compressed = encoder.finish().expect("Gzip finalization failed");
 
     eprintln!(
-        "[gzip_bytes] {} bytes -> {} bytes",
+        "[gzip_bytes] {:>4.1}% Compressed \"{}\" \t({} bytes -> {} bytes)",
+        (compressed.len() as f64 / data.len() as f64) * 100.0,
+        path.display(),
         data.len(),
         compressed.len()
     );

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="de">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Lidar-Fill-State</title>
+        <link rel="preconnect" href="https://fonts.googleapis.com">
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link href="https://fonts.googleapis.com/css2?family=Noto+Color+Emoji&family=Ubuntu:wght@300;400&display=swap" rel="stylesheet">
+        <link rel="stylesheet" href="/assets/base_style.css">
+        <link rel="manifest" href="/manifest.webmanifest">
+        <meta name="theme-color" content="#00ff16">
+        <script type="importmap">
+        {
+            "imports": {
+                "chart.js": "https://cdn.jsdelivr.net/npm/chart.js@4.6.3/dist/chart.js",
+                "chart.js/auto": "https://cdn.jsdelivr.net/npm/chart.js@4.6.3/auto/auto.js",
+                "@kurkle/color": "https://cdn.jsdelivr.net/npm/@kurkle/color@0.4.0/dist/color.esm.js",
+                "date-fns": "https://cdn.jsdelivr.net/npm/date-fns@4.1.0/+esm",
+                "date-fns/": "https://cdn.jsdelivr.net/npm/date-fns@4.1.0/",
+                "chartjs-adapter-date-fns": "https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.esm.js"
+            }
+        }
+        </script>
+        <script type="module" src="/history/history.js"></script>
+    </head>
+    <body class="NoMargin">
+        <div class="MainHeader">
+            <a class="Title" href="/">
+                <img src="/favicon.ico" alt="Einstellungen">
+                <div class="Text">Lidar-Fill-State</div>
+            </a>
+            <div class="Breadcrumb">Daten</div>
+            <div class="Spacer"></div>
+            <a class="HistoryButton" href="/history/history">
+                <img class="Icon HoverEffect Active" src="/assets/chart_icon.svg" alt="History-Daten">
+            </a>
+            <a class="SettingsButton" href="/settings/settings">
+                <img class="Icon HoverEffect" src="/assets/cog_icon.svg" alt="Einstellungen">
+            </a>
+        </div>
+        <div class="MainContent PaddingTop">
+            <div class="ButtonContainer">
+                <button class="PreviousYear">&lt;</button>
+                <p>
+                    <span>Jahr </span>
+                    <span class="Year"></span>
+                </p>
+                <button class="NextYear">&gt;</button>
+            </div>
+            <div class="Canvases">
+                <div class="CanvasContainer">
+                    <p>Füllstand</p>
+                    <canvas class="LineChart"></canvas>
+                </div>
+                <div class="CanvasContainer">
+                    <p>Veränderung</p>
+                    <canvas class="BarChart"></canvas>
+                </div>
+            </div>
+        </div>
+    </body>
+</html>

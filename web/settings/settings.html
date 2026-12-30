@@ -8,26 +8,29 @@
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
         <link href="https://fonts.googleapis.com/css2?family=Ubuntu&display=swap" rel="stylesheet">
         <link rel="stylesheet" href="/assets/base_style.css">
-        <link rel="manifest" href="manifest.webmanifest">
+        <link rel="manifest" href="/manifest.webmanifest">
         <meta name="theme-color" content="#00ff16">
-        <script type="module" src="/settings.js"></script>
+        <script type="module" src="/settings/settings.js"></script>
     </head>
     <body class="NoMargin">
         <div class="MainHeader">
             <a class="Title" href="/">
                 <img src="/favicon.ico" alt="Einstellungen">
-                <div class="Title">Lidar-Fill-State</div>
+                <div class="Text">Lidar-Fill-State</div>
             </a>
             <div class="Breadcrumb">Einstellungen</div>
             <div class="Spacer"></div>
-            <a class="SettingsButton" href="/settings">
-                <img class="Icon HoverEffect" src="/assets/cog_icon.svg" alt="Einstellungen">
+            <a class="HistoryButton" href="/history/history">
+                <img class="Icon HoverEffect" src="/assets/chart_icon.svg" alt="History-Daten">
+            </a>
+            <a class="SettingsButton" href="/settings/settings">
+                <img class="Icon HoverEffect Active" src="/assets/cog_icon.svg" alt="Einstellungen">
             </a>
         </div>
         <div class="MainContent">
             <h1>Einstellungen</h1>
             <div class="SettingsContainer">
-                <form id="settings-form" class="Settings" class="Thin Border">
+                <form id="settings-form" class="Settings Thin Border">
                     <label>
                         <p>Wifi-Name</p>
                         <div class="InputContainer">
