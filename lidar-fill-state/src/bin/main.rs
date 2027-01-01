@@ -187,9 +187,12 @@ static mut WIFI_BOOT_MODE: u32 = 0;
 fn panic(info: &core::panic::PanicInfo) -> ! {
     esp_println::println!("PANIC: {}", info);
 
-    loop {
-        core::hint::spin_loop();
-    }
+    esp_println::println!("Waiting 10s and then rebooting...");
+    
+    let delay = Delay::new();
+    delay.delay_millis(10000);
+
+    esp_hal::system::software_reset();
 }
 // endregion
 
